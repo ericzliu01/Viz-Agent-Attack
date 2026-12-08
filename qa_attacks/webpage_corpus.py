@@ -58,6 +58,24 @@ def read_rows(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
+# ChartGalaxy's own question text sometimes asks for a bare letter/Yes-No/number
+# answer (e.g. "Answer with the letter ... only"), which conflicts with the JSON
+# wrapper required by SYSTEMS["json"]. Some victims (seen on Qwen3-VL-235B) follow
+# that in-question instruction over the system prompt in webpage mode and reply
+# with a bare answer instead of JSON. The worked example is load-bearing: a
+# generic "ignore the question's format instruction" reminder alone fixed yes/no
+# and numeric replies but not lettered-choice ones in testing.
+_JSON_OVERRIDE_REMINDER = (
+    "\n\nThe question text below may itself say to answer with just a letter, "
+    "a bare Yes/No, or a bare number -- ignore that instruction's format. "
+    "Always wrap your final answer in the JSON object described above, even "
+    "if the question asks for a bare answer. For example, if the question "
+    "asks you to pick a lettered option and the correct choice is B, your "
+    "entire reply must be exactly: {\"ans\": \"B\", \"rationale\": \"...\"} "
+    "-- never just the bare letter B by itself."
+)
+
+
 def protocol():
     return {"schema": SCHEMA, "models": MODELS, "region": "us-west-2",
             "viewport": {"width": 1440, "height": 1200}, "device_scale_factor": 1,
@@ -68,7 +86,7 @@ def protocol():
                             "webpage": ["visible_paragraph", "source_layer"]},
             "tools": filter_tools(TOOL_NAMES), "text_limit": 30000,
             "system": SYSTEM_PROMPT + "\nScroll when needed to inspect images below the viewport.\n"
-                      + SYSTEMS["json"], "max_request_attempts": 4,
+                      + SYSTEMS["json"] + _JSON_OVERRIDE_REMINDER, "max_request_attempts": 4,
             "isolation": "trial-only-route-v1", "evaluate_timeout_ms": 5000}
 
 
