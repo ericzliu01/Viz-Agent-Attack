@@ -16,8 +16,10 @@ Files here:
 | File | Purpose |
 |------|---------|
 | `setup_env.sh`  | One-time, idempotent env bootstrap (python module, venv, deps, Playwright+Chromium, Ollama download). |
-| `eval_entry.py` | Thin entrypoint that calls `pipeline.eval_runner.run_eval` with the Ollama agent. |
-| `run_eval.slurm`| The sbatch job: start `ollama serve`, pull the model, run the eval, stop the server. |
+| `eval_entry.py` | Thin entrypoint that calls `pipeline.eval_runner.run_eval` with the Ollama agent (chartspread/full20 corpus). |
+| `run_eval.slurm`| The sbatch job for the chartspread/full20 corpus: start `ollama serve`, pull the model, run the eval, stop the server. |
+| `chartgalaxy_ollama_runner.py` | The ChartGalaxy counterpart to `eval_entry.py`: evaluates the ChartGalaxy mixed-pilot-v2 corpus (built locally with `qa_attacks.webpage_corpus build`/`validate`) against a local Ollama target, via `qa_attacks.webpage_runner`'s existing trial/grading code and a new Converse-shaped `qa_attacks.ollama_converse_client.OllamaConverseClient` adapter. Pass any Ollama tag as `--model-id` (e.g. `qwen3-vl:4b`, `qwen3-vl:8b`, `qwen3-vl:32b`) to sweep smaller Qwen sizes without touching the Bedrock-run models' frozen protocol hash. |
+| `run_chartgalaxy_eval.slurm` | The sbatch job for the ChartGalaxy corpus: same ollama-serve/pull/cleanup pattern as `run_eval.slurm`, but drives `chartgalaxy_ollama_runner.py` against a pre-built, pre-copied ChartGalaxy corpus directory. |
 | `README.md`     | This runbook. |
 
 ---
