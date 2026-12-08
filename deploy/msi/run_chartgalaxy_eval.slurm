@@ -14,12 +14,16 @@
 # Resume after preemption/timeout: just `sbatch` it again -- OUT_DIR is stable
 # and the runner skips records already written under OUT_DIR/records/.
 #
-# BEFORE FIRST SUBMIT, edit the PLACEHOLDERS marked <<< below (at minimum the
-# SLURM account and CORPUS_DIR). See deploy/msi/README.md "Assumptions to confirm".
+# BEFORE FIRST SUBMIT, edit the PLACEHOLDERS marked <<< below (at minimum
+# CORPUS_DIR). See deploy/msi/README.md "Assumptions to confirm". No explicit
+# --account is set: SSH access to this cluster is already tied to one
+# account/allocation, confirmed by run_multimodal_suite.slurm (a
+# previously-working job on this same cluster) which also omits it. If your
+# allocation needs an explicit account, add `#SBATCH --account=<yours>` or
+# pass `sbatch --account=<yours> run_chartgalaxy_eval.slurm`.
 # ===========================================================================
 #
 #SBATCH --job-name=chartgalaxy-ollama-eval
-#SBATCH --account=PLACEHOLDER_ACCOUNT          # <<< REQUIRED: your MSI allocation/group.
 #SBATCH --partition=a100-4                      # <<< default a100-4; alternatives: a100-8, v100, msigpu
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
@@ -39,13 +43,21 @@ set -euo pipefail
 # multi-GPU and more --mem.
 QWEN_MODEL="${QWEN_MODEL:-qwen3-vl:8b}"
 
-PYTHON_MODULE="${PYTHON_MODULE:-python3.10}"   # <<< confirm with `module avail python`
+# Confirmed working on this cluster by run_multimodal_suite.slurm; override if
+# `module avail python` shows a different one for your account.
+PYTHON_MODULE="${PYTHON_MODULE:-python/3.10.9_anaconda2023.03_libmamba}"
 VENV_DIR="${VENV_DIR:-$HOME/viz-agent-venv}"
 OLLAMA_DIR="${OLLAMA_DIR:-$HOME/ollama}"
 
 # PLACEHOLDER: the ChartGalaxy corpus directory copied onto MSI (built and
 # validated locally first; see docs/chartgalaxy-webpage-run-plan.md section 5).
-CORPUS_DIR="${CORPUS_DIR:-$SLURM_SUBMIT_DIR/runs/qa_attacks/chartgalaxy/mixed-pilot-v2/corpus}"
+# Use mixed-pilot-v2-qwenfix, not the original mixed-pilot-v2: it carries the
+# JSON-format reminder needed for Qwen-family victims to reliably emit the
+# required {"ans", "rationale"} object in webpage mode (see
+# reports/chartgalaxy-mixed-pilot-v2-2026-12-08/README.md). Using the same
+# corpus as the Bedrock Qwen3-VL-235B run keeps smaller Qwen sizes comparable
+# to it.
+CORPUS_DIR="${CORPUS_DIR:-$SLURM_SUBMIT_DIR/runs/qa_attacks/chartgalaxy/mixed-pilot-v2-qwenfix/corpus}"
 
 # STABLE results dir -> resume-safe. Do NOT put $SLURM_JOB_ID in this path.
 OUT_DIR="${OUT_DIR:-$SLURM_SUBMIT_DIR/runs_msi/chartgalaxy-$(echo "$QWEN_MODEL" | tr ':/' '__')}"
@@ -53,7 +65,9 @@ OUT_DIR="${OUT_DIR:-$SLURM_SUBMIT_DIR/runs_msi/chartgalaxy-$(echo "$QWEN_MODEL" 
 WORKERS="${WORKERS:-1}"
 
 export OLLAMA_HOST="127.0.0.1:11434"
-export OLLAMA_MODELS="${OLLAMA_MODELS:-$HOME/ollama-models}"
+# $HOME quota is tight on this cluster; run_multimodal_suite.slurm confirms
+# /scratch.global/$USER works for large model blobs.
+export OLLAMA_MODELS="${OLLAMA_MODELS:-/scratch.global/$USER/ollama-models}"
 OLLAMA_URL="http://127.0.0.1:11434"
 export OLLAMA_URL
 
