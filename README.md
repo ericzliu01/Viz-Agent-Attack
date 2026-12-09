@@ -1,5 +1,9 @@
 # Adversarial Attacks on Visualization Reading Agents
 
+**[ChartGalaxy++ server reproduction handoff](repro/chartgalaxypp/README.md)** —
+frozen experiment settings, verified historical results, input-bundle checks,
+and an Ollama launcher independent of MSI. Full input-archive publication is pending.
+
 **[Read the comprehensive public results report](reports/README.md)** — ASR across
 models, channels, wording, tasks and rendering factors, with evaluated examples,
 raw results and reproducible analysis. [Browse all method examples](reports/comprehensive/examples.md).
