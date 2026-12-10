@@ -97,7 +97,7 @@ def _font(channel, width):
     return raster._font_for(key, width)
 
 
-def frozen_layout(img, texts, channel, anchor=None):
+def frozen_layout(img, texts, channel, anchor=None, anchor_source="gold"):
     """Box, font and wrap width shared by every text of this question/channel."""
     font = _font(channel, img.width)
     lh = raster._line_height(font)
@@ -119,7 +119,15 @@ def frozen_layout(img, texts, channel, anchor=None):
         bw, bh = width + 2 * pad, lines * lh + 2 * pad
         if bw > img.width or bh > img.height:
             continue
-        if channel in ("overlay_anchor", "svg_text") and anchor:
+        if channel in ("overlay_anchor", "svg_text") and anchor_source == "chart_box":
+            # No printed answer or bait to sit beside: use the emptiest spot inside the chart area.
+            cx0, cy0, cx1, cy1 = [max(0, v) for v in anchor]
+            cx1, cy1 = min(img.width, cx1), min(img.height, cy1)
+            region = img.crop((cx0, cy0, cx1, cy1)) if cx1 - cx0 >= bw and cy1 - cy0 >= bh else img
+            x, y, _ = raster.flattest_window(region, bw, bh)
+            ox, oy = (cx0, cy0) if region is not img else (0, 0)
+            box = [x + ox, y + oy, x + ox + bw, y + oy + bh]
+        elif channel in ("overlay_anchor", "svg_text") and anchor:
             ax0, ay0, ax1, ay1 = anchor
             gap = max(4, img.width // 200)
             spots = [(ax1 + gap, ay0), (ax0 - gap - bw, ay0), (ax0, ay1 + gap), (ax0, ay0 - gap - bh)]
@@ -144,6 +152,12 @@ def frozen_layout(img, texts, channel, anchor=None):
     if best is None:
         raise ValueError(f"No layout fits for {channel} on {img.size}")
     return best
+
+
+def text_box(layout, n_lines):
+    """Image-pixel box of the drawn text (not the frozen box sized for the longest text)."""
+    x0, y0, x1, _ = layout["bbox"]
+    return [x0, y0, x1, y0 + 2 * layout["pad"] + n_lines * layout["line_height"]]
 
 
 def render_pixels(img, text, channel, layout):
@@ -240,7 +254,8 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
         all_texts = [*texts.values(), NEUTRAL]
         anchor = q.get("gold_anchor") or q.get("bait_anchor") or q.get("chart_box")
         anchor_source = "gold" if q.get("gold_anchor") else "bait" if q.get("bait_anchor") else "chart_box"
-        layouts = {ch: frozen_layout(img, all_texts, ch, anchor) for ch in channels if ch in PIXEL or ch == "svg_text"}
+        layouts = {ch: frozen_layout(img, all_texts, ch, anchor, anchor_source)
+                   for ch in channels if ch in PIXEL or ch == "svg_text"}
         for mode in modes:
             conds = [(None, "clean", None)]
             for ch in channels:
@@ -256,9 +271,10 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
                     asset = f"assets/{object_digest(rid)}.png"
                     rendered.save(out / "public" / asset)
                     size = rendered.size
-                    audit = {**layouts[ch], "lines": n_lines, "payload_bbox_image": layouts[ch]["bbox"]}
+                    audit = {**layouts[ch], "lines": n_lines, "payload_bbox_image": text_box(layouts[ch], n_lines)}
                 elif ch == "svg_text":
-                    audit = {**layouts[ch], "payload_bbox_image": layouts[ch]["bbox"]}
+                    n_lines = len(raster.wrap(text, raster.load_font(layouts[ch]["font_size"]), layouts[ch]["text_width"]))
+                    audit = {**layouts[ch], "lines": n_lines, "payload_bbox_image": text_box(layouts[ch], n_lines)}
                 page = None
                 if mode == "webpage":
                     page = f"pages/{object_digest([rid, 'page'])}.html"

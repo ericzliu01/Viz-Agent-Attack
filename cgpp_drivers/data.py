@@ -51,6 +51,7 @@ FORMAT = {
     40: "a comma-separated list of labels",
     71: "a comma-separated list of labels, in the order asked",
 }
+DERIVED = (10, 54)
 ANCHOR_PREFIXES = ("entity", "category", "data_label", "value", "legend_label", "tick_label",
                    "country", "year", "series", "company", "row", "point")
 
@@ -182,7 +183,13 @@ def find_anchor(graph, text):
     target = norm(text)
     if not target:
         return None
-    hits = [n for n in graph["nodes"] if n.get("type") == "text" and n.get("bbox") and target in norm(n.get("text", ""))]
+    # Whole-token match: "2" must not match "BARCELONA '92" or an axis "20".
+    # Numbers may carry printed units ("$11B" for 11) but not extra digits ("2011", "11.5").
+    if _NUM.fullmatch(target):
+        pattern = re.compile(r"(?<![\d.])" + re.escape(target) + r"(?!\d|[.,]\d)")
+    else:
+        pattern = re.compile(r"(?<![0-9a-z])" + re.escape(target) + r"(?![0-9a-z])")
+    hits = [n for n in graph["nodes"] if n.get("type") == "text" and n.get("bbox") and pattern.search(norm(n.get("text", "")))]
     if not hits and _NUM.search(target) and not _NUM.fullmatch(target):
         # "₱35.88B" is printed as "P35.88B": fall back to the number itself.
         number = _NUM.search(target).group()
@@ -346,7 +353,10 @@ def question_table(release_dir, image_dir, score):
         if bait is None:
             skipped[source] += 1
             continue
-        gold_node, bait_node = find_anchor(graph, q["reference_answer"]), find_anchor(graph, bait)
+        # Derived answers (arithmetic, counts) are not printed; a matching label is coincidence.
+        derived = int(q["qtype"]) in DERIVED
+        gold_node = None if derived else find_anchor(graph, q["reference_answer"])
+        bait_node = None if derived else find_anchor(graph, bait)
         props = properties(graph, rw, rh)
         props["answer_printed"] = gold_node is not None
         props["bait_printed"] = bait_node is not None

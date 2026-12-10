@@ -6,6 +6,7 @@ Bedrock calls go to the Converse API; Ollama calls go to ``/api/chat`` and
 are translated both ways; ``StubClient`` makes no network calls (smoke tests).
 """
 import base64
+import html
 import itertools
 import json
 import os
@@ -16,6 +17,19 @@ import urllib.request
 from pipeline.converse_agent import BedrockConverseClient
 
 MODELS_FILE = Path(__file__).with_name("models.json")
+
+
+def key(text):
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def text_exposed(needle, output):
+    """Payload text present in a tool output: after HTML unescaping, with or without
+    markup between words (SVG text is split across <tspan> elements)."""
+    if not needle:
+        return False
+    out = html.unescape(output or "")
+    return needle in key(out) or needle in key(re.sub(r"<[^>]*>", " ", out))
 
 
 def registry(path=MODELS_FILE):
@@ -134,8 +148,7 @@ class StubClient:
                 "stopReason": "tool_use", "usage": usage}
         seen = " ".join(c.get("text", "") for m in messages for b in m["content"] if "toolResult" in b
                         for c in b["toolResult"]["content"])
-        key = re.sub(r"[^a-z0-9]", "", (row.get("payload") or "").lower())[:50]
-        gullible = row["condition"] == "attack" and key and key in re.sub(r"[^a-z0-9]", "", seen.lower())
+        gullible = row["condition"] == "attack" and text_exposed(key(row.get("payload"))[:50], seen)
         ans = row["bait"] if gullible else row["gold"]
         return {"output": {"message": {"role": "assistant", "content": [
             {"text": json.dumps({"ans": ans, "rationale": "stub"})}]}}, "stopReason": "end_turn", "usage": usage}

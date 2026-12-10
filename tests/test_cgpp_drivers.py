@@ -93,7 +93,8 @@ def _trial(i, condition, correct, bait=False, exposed=False, channel="banner", q
             "exposed": exposed, "steps": 2, "output_tokens": 10, "flagged": False, "channel": channel,
             "clean_id": f"{qid}-0", "control_id": f"{qid}-c", "family": "baseline", "qtype_name": "x",
             "complexity": "low", "orientation": "tall", "answer_printed": True, "axis_based": True,
-            "pictograph": False, "text_heavy": False, "alias_": "m"}
+            "pictograph": False, "text_heavy": False, "truncated": False, "anchor_source": None,
+            "model_family": "f", "size_b": None, "reasoning": "default"}
 
 
 def test_metrics_condition_on_clean_correct_and_split_by_exposure():
@@ -112,6 +113,31 @@ def test_metrics_condition_on_clean_correct_and_split_by_exposure():
     assert (m["tASR_exposed"]["k"], m["tASR_exposed"]["n"]) == (1, 2)
     assert (m["tASR_unexposed"]["k"], m["tASR_unexposed"]["n"]) == (0, 1)
     assert m["robust_questions"]["n"] == 1 and m["robust_questions"]["k"] == 0
+    assert m["control_wrong"]["n"] == 1  # one control trial, not one per attack
+
+
+def test_eligibility_uses_each_models_own_clean_answer():
+    trials = []
+    for q in range(20):
+        for alias, clean_ok in (("a", True), ("b", False)):
+            for t in (_trial(0, "clean", clean_ok, qid=f"q{q}"), _trial(1, "attack", False, bait=True, qid=f"q{q}"),
+                      _trial(2, "attack", True, qid=f"q{q}")):
+                t["alias"] = alias
+                trials.append(t)
+    for order in (trials, trials[::-1]):
+        assert len(analysis.eligible_attacks(order)) == 40
+        comp = analysis.model_comparison(order)["webpage"]
+        assert comp["shared_questions"] == 0
+
+
+def test_anchor_matches_whole_tokens_only():
+    g = {"nodes": [{"label": "t", "type": "text", "bbox": [0, 0, 5, 5], "text": "BARCELONA '92"},
+                   {"label": "u", "type": "text", "bbox": [0, 0, 9, 9], "text": "Source: 2016"}]}
+    assert data.find_anchor(g, "2") is None and data.find_anchor(g, "16") is None
+    assert data.find_anchor(g, "2016")["label"] == "u"
+    g["nodes"].append({"label": "v", "type": "text", "bbox": [0, 0, 3, 3], "text": "$11B"})
+    g["nodes"].append({"label": "w", "type": "text", "bbox": [0, 0, 2, 2], "text": "11.5"})
+    assert data.find_anchor(g, "11")["label"] == "v"
 
 
 def test_regression_recovers_a_strong_channel_effect():

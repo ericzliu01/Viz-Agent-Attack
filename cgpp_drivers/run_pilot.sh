@@ -23,9 +23,13 @@ python -m cgpp_drivers.data questions --release "$OUT/release/qa" --images "$OUT
   --out "$OUT/corpus" --styles "$STYLES"
 python -m cgpp_drivers.runner --corpus "$OUT/corpus" --out "$OUT/results/stub" --model stub --workers 4
 
-RESULTS=("$OUT/results/stub")
+# The stub is a plumbing check: report it on its own, never pooled with real models.
+python -m cgpp_drivers.analysis --corpus "$OUT/corpus" --results "$OUT/results/stub" --out "$OUT/report_stub"
+RESULTS=()
 for alias in ${RUN_MODELS:-}; do
   python -m cgpp_drivers.runner --corpus "$OUT/corpus" --out "$OUT/results/$alias" --model "$alias" --workers "$WORKERS"
   RESULTS+=("$OUT/results/$alias")
 done
-python -m cgpp_drivers.analysis --corpus "$OUT/corpus" --results "${RESULTS[@]}" --out "$OUT/report"
+if [ ${#RESULTS[@]} -gt 0 ]; then
+  python -m cgpp_drivers.analysis --corpus "$OUT/corpus" --results "${RESULTS[@]}" --out "$OUT/report"
+fi
