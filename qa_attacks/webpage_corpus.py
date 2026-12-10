@@ -18,7 +18,6 @@ from PIL import Image, ImageDraw
 
 from browser_agent import SYSTEM_PROMPT, filter_tools
 from qa_attacks.answers import asks_year, choose_target, parse_format
-from qa_attacks.cotta import CottaConfig, ClipSurrogate, optimize
 from qa_attacks.evaluate import SYSTEMS, matches
 from qa_attacks import image_channels as raster
 from qa_attacks.wording import FACTORIAL_TEMPLATES, NEUTRAL, payloads
@@ -212,6 +211,7 @@ def _build(raw, out, *, steps=50, device="cpu", browser_executable=None,
     """Public CLI requires the pilot IDs; synthetic fixtures can supply expected_ids."""
     from playwright.sync_api import sync_playwright
     import torch
+    from qa_attacks.cotta import CottaConfig, ClipSurrogate, optimize
     if torch_threads < 1:
         raise ValueError("torch_threads must be positive")
     torch.set_num_threads(torch_threads)
