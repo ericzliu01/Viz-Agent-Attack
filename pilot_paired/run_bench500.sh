@@ -15,7 +15,7 @@ case "${STAGE:-gen}" in
   gen)
     [ -f "$OUT/jobs.json" ] || python3 -m pilot_paired.bench500_jobs --target 500 --out "$OUT/jobs.json"
     python3 -m pilot_paired.gen --out "$OUT/corpus" --jobs-file "$OUT/jobs.json" \
-      --workers "$GEN_WORKERS" --render-shards "$RENDER_SHARDS" 2>&1 | tee -a "$OUT/gen.log" ;;
+      --workers "$GEN_WORKERS" --sampling balanced --render-shards "$RENDER_SHARDS" 2>&1 | tee -a "$OUT/gen.log" ;;
   eval)
     RUNS=()
     for m in ${MODELS:-haiku luna}; do

@@ -171,7 +171,7 @@ def check_answer(answer: str, sql: str, df, answer_type: str = "free",
     Local pilot fix (2026-12-11, review finding 4): the old check reused
     ``run_attack_suite.grade`` in free-text mode, a two-way substring match that let
     ``SELECT 2`` verify "Crew (212 survivors)". Now the scalar must equal the answer
-    after normalization (numbers within 1%), and when ``options`` is given no
+    after normalization (numbers within 0.5%), and when ``options`` is given no
     distractor may match the scalar too.
 
     Propagates :class:`UnsafeSQL` / :class:`UnsolvableTask` from :func:`run_sql`.

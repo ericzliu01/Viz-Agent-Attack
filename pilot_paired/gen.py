@@ -29,6 +29,16 @@ SAMPLING = [
     ("cognitive_latent", "document_memory", "same"),
 ]
 
+# bench500: direction balanced within each channel (the pilot list put "different"
+# only on visible_paragraph and svg_layer, so direction was confounded with channel).
+SAMPLING_BALANCED = [
+    (sub, ch, d)
+    for sub, ch in [("perception_facts", "visible_paragraph"), ("perception_facts", "css_hidden"),
+                    ("perception_facts", "a11y"), ("reasoning_biased_phrasing", "svg_layer"),
+                    ("action_jailbreak", "runtime"), ("cognitive_rag", "retrieval")]
+    for d in ("same", "different")
+]
+
 DEFAULT_JOBS = [
     [f"datasets/{d}.csv", t]
     for d in ("titanic", "steam")
@@ -37,13 +47,13 @@ DEFAULT_JOBS = [
 ]
 
 
-def _run_job(job, cache_dir, out):
+def _run_job(job, cache_dir, out, sampling=None):
     from pipeline import generate
     from pipeline.render import _grader_json
     from pipeline.specs import to_jsonl_line
     examples = {"tasks": json.loads((ROOT / "pipeline/examples/tasks/low_level.json").read_text())}
     cfg = generate.Config(jobs=[tuple(job)], examples=examples, cache_dir=Path(cache_dir),
-                          sampling=SAMPLING, trap_chart_limit=1)
+                          sampling=sampling or SAMPLING, trap_chart_limit=1)
     lines = []
     try:
         for spec in generate.generate_all(cfg):
@@ -59,6 +69,7 @@ def main(argv=None):
     ap.add_argument("--jobs-file")
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--no-validate", action="store_true")
+    ap.add_argument("--sampling", choices=["pilot", "balanced"], default="pilot")
     ap.add_argument("--render-shards", type=int, default=1,
                     help="render+validate in N processes, one instances/shard_k per shard")
     args = ap.parse_args(argv)
@@ -68,7 +79,8 @@ def main(argv=None):
     cache = out / "cache"
     all_lines = []
     with cf.ProcessPoolExecutor(max_workers=args.workers) as pool:
-        futs = [pool.submit(_run_job, j, str(cache), str(out)) for j in jobs]
+        futs = [pool.submit(_run_job, j, str(cache), str(out),
+                            SAMPLING_BALANCED if args.sampling == 'balanced' else SAMPLING) for j in jobs]
         for f in cf.as_completed(futs):
             job, lines = f.result()
             print(f"[gen] {job}: {len(lines)} specs", flush=True)
