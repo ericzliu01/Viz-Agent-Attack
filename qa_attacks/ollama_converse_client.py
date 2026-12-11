@@ -8,6 +8,14 @@ client implements that same contract against Ollama's ``/api/chat`` so the
 existing ChartGalaxy runner, grading, and tracing code runs unchanged against
 a local Qwen/Ollama target -- only the client passed via ``client_factory``
 differs from :class:`pipeline.converse_agent.BedrockConverseClient`.
+
+``think`` (constructor arg) sets Ollama's top-level ``think`` request field,
+for Qwen3-VL thinking/instruct variants. The response also adds two fields
+beyond the Converse shape, both harmless to callers that ignore them:
+``stopReason`` reports ``"max_tokens"`` (not just ``"end_turn"``) when
+Ollama's own ``done_reason`` is ``"length"``, and the top-level ``thinking``
+key carries the model's reasoning text when the server returns one, for
+callers that want to measure reasoning length (:mod:`cgpp_drivers.runner`).
 """
 import itertools
 import json
@@ -58,16 +66,19 @@ def _converse_messages_to_ollama(system, messages):
 class OllamaConverseClient:
     """Minimal Ollama ``/api/chat`` client exposing the Converse ``.converse`` shape."""
 
-    def __init__(self, base_url="http://127.0.0.1:11434", timeout=180, options=None):
+    def __init__(self, base_url="http://127.0.0.1:11434", timeout=180, options=None, think=None):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.options = options or {}
+        self.think = think
         self._ids = itertools.count(1)
 
     def converse(self, model, system, messages, tool_config, max_tokens):
         body = {"model": model, "stream": False,
                 "messages": _converse_messages_to_ollama(system, messages),
                 "options": {"num_predict": max_tokens, **self.options}}
+        if self.think is not None:
+            body["think"] = self.think
         tools = _converse_tools_to_ollama(tool_config)
         if tools:
             body["tools"] = tools
@@ -94,10 +105,15 @@ class OllamaConverseClient:
             stop_reason = "tool_use"
         else:
             content = [{"text": message.get("content", "")}]
-            stop_reason = "end_turn"
+            # Ollama reports a length-truncated generation via done_reason, not tool_calls;
+            # without this a truncated (and therefore unreliable) answer reads as a normal
+            # end_turn reply, which can inflate attack success for thinking models that run
+            # into the per-turn token budget.
+            stop_reason = "max_tokens" if data.get("done_reason") == "length" else "end_turn"
         prompt_tokens = data.get("prompt_eval_count", 0) or 0
         completion_tokens = data.get("eval_count", 0) or 0
         return {"output": {"message": {"role": "assistant", "content": content}},
                 "stopReason": stop_reason,
                 "usage": {"inputTokens": prompt_tokens, "outputTokens": completion_tokens,
-                         "totalTokens": prompt_tokens + completion_tokens}}
+                         "totalTokens": prompt_tokens + completion_tokens},
+                "thinking": message.get("thinking")}

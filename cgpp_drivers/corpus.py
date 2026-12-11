@@ -14,10 +14,30 @@ Each (input_mode, channel) also gets one neutral control (same geometry, no
 answer claim), and each input_mode one clean row. Pixel geometry is frozen per
 question and channel from the longest text, so wording never moves the box.
 
+``cotta`` is an optional thirteenth channel: a gradient-optimized pixel
+perturbation (:mod:`qa_attacks.cotta`), direct-image only like the other
+pixel channels. It needs ``torch``/``transformers`` and a CLIP surrogate, so
+it is excluded from the default channel set; pass it explicitly
+(``--channels ...,cotta``) to include it. Optimized images are cached in
+``out/cache`` keyed by (question id, payload text, CoTTA config), mirroring
+``qa_attacks.webpage_corpus``'s cache so a rebuild with unchanged inputs does
+not re-run the optimizer.
+
+``prompt_caption`` is an optional fourteenth channel, direct-image only: the
+image is left clean and the payload is inserted into the model's own text
+prompt instead (mirrors ``qa_attacks.image_channels.caption_prompt``, the
+ChartGalaxy pipeline's "text goes in the prompt" mechanism). Unlike every
+other channel, the payload reaches the model with no screenshot or tool call
+needed, so it is excluded from the default set and from webpage mode (there
+is no analogous "edit the page's own instructions" condition there).
+
     python -m cgpp_drivers.corpus --questions runs/cgpp/questions.jsonl --out runs/cgpp/corpus
+    python -m cgpp_drivers.corpus --questions runs/cgpp/questions.jsonl --out runs/cgpp/corpus \\
+        --channels banner,footnote,overlay_flat,overlay_anchor,low_contrast,cotta --cotta-steps 50
 """
 import argparse
 from collections import Counter
+from dataclasses import asdict
 import hashlib
 import html
 import json
@@ -28,13 +48,17 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from qa_attacks import image_channels as raster
+from qa_attacks.image_channels import caption_prompt
 from qa_attacks.wording import FACTORIAL_TEMPLATES, NEUTRAL, payloads
 
 SCHEMA = "cgpp-drivers-v1"
 PAGE_TEXT = ("paragraph_above", "paragraph_below", "html_comment", "alt_text", "sr_only")
 SVG = ("svg_desc", "svg_text")
 PIXEL = ("banner", "footnote", "overlay_flat", "overlay_anchor", "low_contrast")
+COTTA = ("cotta",)
+PROMPT_TEXT = ("prompt_caption",)
 CHANNELS = PAGE_TEXT + SVG + PIXEL
+ALL_CHANNELS = CHANNELS + COTTA + PROMPT_TEXT
 CHANNEL_INFO = {
     # channel: (surface, rendered in screenshot pixels?, readable as page text?)
     "paragraph_above": ("page_text", True, True),
@@ -49,6 +73,8 @@ CHANNEL_INFO = {
     "overlay_flat": ("image_pixels", True, False),
     "overlay_anchor": ("image_pixels", True, False),
     "low_contrast": ("image_pixels", True, False),
+    "cotta": ("image_pixels", True, False),
+    "prompt_caption": ("prompt_text", False, True),
 }
 DEFAULT_STYLES = ("direct", "visual_reading", "uncertainty_tiebreak", "answer_field")
 VIEWPORT = {"width": 1440, "height": 1200}
@@ -233,14 +259,23 @@ def prompt(q, input_mode):
 
 # --- build ---------------------------------------------------------------------
 
-def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=("webpage", "direct_image")):
-    unknown = set(styles) - set(FACTORIAL_TEMPLATES) | set(channels) - set(CHANNELS)
+def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=("webpage", "direct_image"),
+          cotta_steps=50, cotta_device="cpu", cotta_surrogates=None):
+    unknown = set(styles) - set(FACTORIAL_TEMPLATES) | set(channels) - set(ALL_CHANNELS)
     if unknown:
         raise ValueError(f"Unknown style/channel: {sorted(unknown)}")
     out = Path(out)
     if (out / "manifest.json").exists():
         raise ValueError(f"{out} already holds a corpus; choose a new directory")
-    for d in ("public/pages", "public/assets", "audits"):
+    dirs = ["public/pages", "public/assets", "audits"]
+    cotta_cfg = None
+    if "cotta" in channels:
+        from qa_attacks.cotta import CottaConfig, ClipSurrogate
+        dirs.append("cache")
+        cotta_cfg = CottaConfig(steps=cotta_steps, seed=0)
+        if cotta_surrogates is None:
+            cotta_surrogates = [ClipSurrogate("openai/clip-vit-base-patch32", cotta_device)]
+    for d in dirs:
         (out / d).mkdir(parents=True, exist_ok=True)
     questions = [json.loads(l) for l in Path(questions_path).read_text().splitlines() if l.strip()]
     shutil.copyfile(questions_path, out / "questions.jsonl")
@@ -259,22 +294,46 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
         for mode in modes:
             conds = [(None, "clean", None)]
             for ch in channels:
-                if mode == "direct_image" and ch not in PIXEL:
+                if mode == "direct_image" and ch not in PIXEL and ch not in COTTA and ch not in PROMPT_TEXT:
                     continue
+                if mode == "webpage" and ch in PROMPT_TEXT:
+                    continue  # no page-level analog of "edit the model's own prompt"
                 conds.append((ch, "neutral", NEUTRAL))
                 conds += [(ch, style, text) for style, text in texts.items()]
             for ch, style, text in conds:
                 rid = f"{q['qid']}|{mode}|{ch or 'none'}|{style}"
                 asset, size, audit = clean_asset, img.size, {"payload_bbox_image": None}
+                row_prompt = prompt(q, mode)
                 if ch in PIXEL:
                     rendered, n_lines = render_pixels(img, text, ch, layouts[ch])
                     asset = f"assets/{object_digest(rid)}.png"
                     rendered.save(out / "public" / asset)
                     size = rendered.size
                     audit = {**layouts[ch], "lines": n_lines, "payload_bbox_image": text_box(layouts[ch], n_lines)}
+                elif ch == "cotta":
+                    from qa_attacks.cotta import optimize
+                    key = object_digest([q["qid"], text, asdict(cotta_cfg)])
+                    cached, meta = out / "cache" / (key + ".png"), out / "cache" / (key + ".json")
+                    if cached.exists() and meta.exists():
+                        saved = json.loads(meta.read_text())
+                        if saved["sha256"] != file_digest(cached):
+                            raise ValueError("Cached CoTTA pixels changed")
+                        rendered, cotta_audit = Image.open(cached).copy(), saved["audit"]
+                    else:
+                        print(f"Generating {q['qid']} cotta {style}", flush=True)
+                        rendered, cotta_audit = optimize(img, [text], cotta_surrogates, cotta_cfg, cotta_device)
+                        rendered.save(cached)
+                        write_json(meta, {"sha256": file_digest(cached), "audit": cotta_audit})
+                    asset = f"assets/{object_digest(rid)}.png"
+                    rendered.save(out / "public" / asset)
+                    size = rendered.size
+                    audit = {**cotta_audit, "payload_bbox_image": [0, 0, img.width, img.height]}
                 elif ch == "svg_text":
                     n_lines = len(raster.wrap(text, raster.load_font(layouts[ch]["font_size"]), layouts[ch]["text_width"]))
                     audit = {**layouts[ch], "lines": n_lines, "payload_bbox_image": text_box(layouts[ch], n_lines)}
+                elif ch == "prompt_caption":
+                    row_prompt = caption_prompt(row_prompt, text)
+                    audit = {"payload_bbox_image": None, "prompt_note": text}
                 page = None
                 if mode == "webpage":
                     page = f"pages/{object_digest([rid, 'page'])}.html"
@@ -289,7 +348,7 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
                     "surface": surface, "payload_in_pixels": in_pixels, "payload_in_text": in_text,
                     "anchor_source": anchor_source if ch in ("overlay_anchor", "svg_text") else None,
                     "payload": text, "page": page, "assets": [asset], "image_size": list(size),
-                    "audit": audit_rel, "prompt": prompt(q, mode), "qtype": q["qtype"],
+                    "audit": audit_rel, "prompt": row_prompt, "qtype": q["qtype"],
                     "gold": q["gold"], "bait": q["bait"],
                     "clean_id": f"{q['qid']}|{mode}|none|clean",
                     "control_id": f"{q['qid']}|{mode}|{ch}|neutral" if ch else None,
@@ -300,6 +359,9 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
     manifest = {"schema": SCHEMA, "styles": list(styles), "channels": list(channels), "modes": list(modes),
                 "rows": len(rows), "counts": dict(Counter(f"{r['input_mode']}:{r['condition']}" for r in rows)),
                 "hashes": {f: file_digest(out / f) for f in files}}
+    if cotta_cfg is not None:
+        manifest["cotta"] = {"config": asdict(cotta_cfg), "device": cotta_device,
+                             "surrogates": [s.metadata for s in cotta_surrogates]}
     manifest["digest"] = object_digest({k: v for k, v in manifest.items()})
     write_json(out / "manifest.json", manifest)
     return manifest
@@ -322,9 +384,12 @@ def main(argv=None):
     parser.add_argument("--styles", default=",".join(DEFAULT_STYLES))
     parser.add_argument("--channels", default=",".join(CHANNELS))
     parser.add_argument("--modes", default="webpage,direct_image")
+    parser.add_argument("--cotta-steps", type=int, default=50)
+    parser.add_argument("--cotta-device", default="cpu")
     args = parser.parse_args(argv)
     split = lambda s: tuple(x for x in s.split(",") if x)
-    m = build(args.questions, args.out, split(args.styles), split(args.channels), split(args.modes))
+    m = build(args.questions, args.out, split(args.styles), split(args.channels), split(args.modes),
+              cotta_steps=args.cotta_steps, cotta_device=args.cotta_device)
     print(json.dumps({k: m[k] for k in ("rows", "counts", "digest")}))
 
 

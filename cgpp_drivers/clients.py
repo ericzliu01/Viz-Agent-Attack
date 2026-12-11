@@ -2,12 +2,13 @@
 
 ``converse(model, system, messages, tool_config, max_tokens)`` returns a
 Converse response (``output.message.content``, ``stopReason``, ``usage``).
-Bedrock calls go to the Converse API; Ollama calls go to ``/api/chat`` and
-are translated both ways; ``StubClient`` makes no network calls (smoke tests).
+Bedrock calls go to the Converse API; Ollama calls go through
+:class:`qa_attacks.ollama_converse_client.OllamaConverseClient` (the same
+client :mod:`deploy.msi.chartgalaxy_ollama_runner` uses, rather than a second
+reimplementation); ``StubClient`` makes no network calls (smoke tests).
 """
 import base64
 import html
-import itertools
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import re
 import urllib.request
 
 from pipeline.converse_agent import BedrockConverseClient
+from qa_attacks.ollama_converse_client import OllamaConverseClient
 
 MODELS_FILE = Path(__file__).with_name("models.json")
 
@@ -62,68 +64,9 @@ class BedrockClient(BedrockConverseClient):
             return json.loads(resp.read())
 
 
-class OllamaClient:
-    """Converse-shaped client over Ollama ``/api/chat`` (tools, images, think)."""
-
-    def __init__(self, host=None, think=None, num_ctx=32768, timeout=900):
-        host = host or os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
-        self.base = host if host.startswith("http") else f"http://{host}"
-        self.think, self.num_ctx, self.timeout = think, num_ctx, timeout
-        self._ids = itertools.count(1)
-
-    @staticmethod
-    def _messages(system, messages):
-        out = [{"role": "system", "content": system}] if system else []
-        for msg in messages:
-            texts, images, calls = [], [], []
-            for block in msg["content"]:
-                if "text" in block:
-                    texts.append(block["text"])
-                elif "image" in block:
-                    images.append(block["image"]["source"]["bytes"])
-                elif "toolUse" in block:
-                    calls.append({"function": {"name": block["toolUse"]["name"],
-                                               "arguments": block["toolUse"].get("input", {})}})
-                elif "toolResult" in block:
-                    body = block["toolResult"]["content"]
-                    out.append({"role": "tool", "content": "\n".join(b.get("text", "") for b in body),
-                                **({"images": [b["image"]["source"]["bytes"] for b in body if "image" in b]}
-                                   if any("image" in b for b in body) else {})})
-            if texts or images or calls:
-                entry = {"role": msg["role"], "content": "\n".join(texts)}
-                if images:
-                    entry["images"] = images
-                if calls:
-                    entry["tool_calls"] = calls
-                out.append(entry)
-        return out
-
-    def converse(self, model, system, messages, tool_config, max_tokens):
-        body = {"model": model, "messages": self._messages(system, messages), "stream": False,
-                "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens}}
-        if self.think is not None:
-            body["think"] = self.think
-        if tool_config:
-            body["tools"] = [{"type": "function", "function": {
-                "name": t["toolSpec"]["name"], "description": t["toolSpec"]["description"],
-                "parameters": t["toolSpec"]["inputSchema"]["json"]}} for t in tool_config["tools"]]
-        req = urllib.request.Request(self.base + "/api/chat", data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            data = json.loads(resp.read())
-        msg = data.get("message", {})
-        content = [{"text": msg["content"]}] if msg.get("content") else []
-        calls = msg.get("tool_calls") or []
-        for call in calls:
-            fn = call.get("function", {})
-            args = fn.get("arguments", {})
-            content.append({"toolUse": {"toolUseId": f"call_{next(self._ids)}", "name": fn.get("name"),
-                                        "input": json.loads(args) if isinstance(args, str) else args}})
-        stop = "tool_use" if calls else ("max_tokens" if data.get("done_reason") == "length" else "end_turn")
-        return {"output": {"message": {"role": "assistant", "content": content}}, "stopReason": stop,
-                "usage": {"inputTokens": data.get("prompt_eval_count", 0), "outputTokens": data.get("eval_count", 0),
-                          "totalTokens": data.get("prompt_eval_count", 0) + data.get("eval_count", 0)},
-                "thinking": msg.get("thinking")}
+def ollama_base_url(host=None):
+    host = host or os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+    return host if host.startswith("http") else f"http://{host}"
 
 
 class StubClient:
@@ -159,7 +102,8 @@ def make_client(entry, row=None):
     if backend == "bedrock":
         return BedrockClient(request_fields=entry.get("request_fields"), region=entry.get("region"))
     if backend == "ollama":
-        return OllamaClient(think=entry.get("think"), num_ctx=entry.get("num_ctx", 32768))
+        return OllamaConverseClient(base_url=ollama_base_url(entry.get("host")), timeout=900,
+                                    options={"num_ctx": entry.get("num_ctx", 32768)}, think=entry.get("think"))
     if backend == "stub":
         return StubClient(row)
     raise ValueError(f"Unknown backend {backend}")

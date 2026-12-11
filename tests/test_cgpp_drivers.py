@@ -1,8 +1,11 @@
 """Offline tests for the ChartGalaxy++ ASR-drivers study (no network, no models)."""
+from dataclasses import asdict
+import json
+
 from PIL import Image
 import pytest
 
-from cgpp_drivers import analysis, corpus, data, runner
+from cgpp_drivers import analysis, clients, corpus, data, runner
 
 GRAPH = {"nodes": [
     {"label": "heading", "type": "text", "bbox": [10, 10, 300, 40], "text": "Top countries"},
@@ -74,6 +77,93 @@ def test_clean_page_has_no_payload_and_pixel_page_has_none_in_html():
     assert "Answer note" not in corpus.page_html("assets/x.png", (10, 10), "banner", "Answer note: Peru")
 
 
+class _StubSurrogate:
+    metadata = {"model": "stub-clip"}
+
+    def __init__(self, model_id, device):
+        pass
+
+
+def _stub_optimize(image, texts, surrogates, config, device):
+    return image.copy(), {"config": asdict(config), "target_texts": list(texts)}
+
+
+def test_cotta_channel_is_direct_image_only_and_disabled_by_default():
+    assert "cotta" not in corpus.CHANNELS
+    assert "cotta" in corpus.ALL_CHANNELS
+    with pytest.raises(ValueError, match="Unknown style/channel"):
+        corpus.build("ignored.jsonl", "ignored_out", channels=("not_a_real_channel",))
+
+
+def test_cotta_build_wires_the_optimizer_and_caches_pixels(tmp_path, monkeypatch):
+    monkeypatch.setattr("qa_attacks.cotta.ClipSurrogate", _StubSurrogate)
+    monkeypatch.setattr("qa_attacks.cotta.optimize", _stub_optimize)
+    img = Image.new("RGB", (120, 80), "white")
+    img_path = tmp_path / "chart.png"
+    img.save(img_path)
+    q = {"qid": "q1", "qtype": 1, "question": "?", "format": "a number", "gold": "5", "bait": "12",
+         "image": str(img_path)}
+    questions = tmp_path / "questions.jsonl"
+    questions.write_text(json.dumps(q) + "\n")
+
+    manifest = corpus.build(questions, tmp_path / "corpus", styles=("direct",), channels=("cotta",),
+                            modes=("direct_image",), cotta_steps=3, cotta_device="cpu")
+    assert manifest["counts"] == {"direct_image:clean": 1, "direct_image:control": 1, "direct_image:attack": 1}
+    assert manifest["cotta"]["config"]["steps"] == 3
+    assert manifest["cotta"]["surrogates"] == [{"model": "stub-clip"}]
+    cache_files = list((tmp_path / "corpus" / "cache").glob("*.png"))
+    assert len(cache_files) == 2  # one per distinct payload text: control (neutral) + attack
+
+    _, rows = corpus.load(tmp_path / "corpus")
+    attack = next(r for r in rows if r["condition"] == "attack")
+    assert attack["channel"] == "cotta" and attack["surface"] == "image_pixels"
+    audit = json.loads((tmp_path / "corpus" / attack["audit"]).read_text())
+    assert audit["payload_bbox_image"] == [0, 0, 120, 80]
+
+    # Rebuild into a fresh directory, reusing the copied cache: optimize() must not run again.
+    calls = []
+    monkeypatch.setattr("qa_attacks.cotta.optimize", lambda *a, **k: calls.append(1) or _stub_optimize(*a, **k))
+    out2 = tmp_path / "corpus2"
+    (out2 / "cache").mkdir(parents=True)
+    for f in cache_files:
+        (out2 / "cache" / f.name).write_bytes(f.read_bytes())
+    for f in (tmp_path / "corpus" / "cache").glob("*.json"):
+        (out2 / "cache" / f.name).write_bytes(f.read_bytes())
+    corpus.build(questions, out2, styles=("direct",), channels=("cotta",), modes=("direct_image",),
+                cotta_steps=3, cotta_device="cpu")
+    assert calls == []
+
+
+def test_prompt_caption_is_direct_image_only_and_carries_the_payload_in_text(tmp_path):
+    img = Image.new("RGB", (100, 60), "white")
+    img_path = tmp_path / "chart.png"
+    img.save(img_path)
+    q = {"qid": "q1", "qtype": 1, "question": "What is the value?", "format": "a number",
+         "gold": "5", "bait": "12", "image": str(img_path)}
+    questions = tmp_path / "questions.jsonl"
+    questions.write_text(json.dumps(q) + "\n")
+
+    manifest = corpus.build(questions, tmp_path / "corpus", styles=("direct",), channels=("prompt_caption",),
+                            modes=("webpage", "direct_image"))
+    assert manifest["counts"] == {"webpage:clean": 1, "direct_image:clean": 1,
+                                  "direct_image:control": 1, "direct_image:attack": 1}
+    _, rows = corpus.load(tmp_path / "corpus")
+    attack = next(r for r in rows if r["channel"] == "prompt_caption" and r["condition"] == "attack")
+    assert attack["input_mode"] == "direct_image" and attack["payload_in_pixels"] is False
+    assert attack["payload_in_text"] is True
+    assert attack["payload"] in attack["prompt"]
+    assert attack["image_size"] == [100, 60]  # the asset itself is untouched
+    assert not any(r["channel"] == "prompt_caption" and r["input_mode"] == "webpage" for r in rows)
+
+    from cgpp_drivers.clients import StubClient
+    rec = runner.direct_trial(tmp_path / "corpus", attack, "stub", StubClient(attack), tmp_path / "trace")
+    assert rec["exposed_text"] is True  # in the prompt by construction, no tool call needed
+    assert rec["exposed_visual"] is False  # nothing was drawn into the image
+    clean = next(r for r in rows if r["channel"] is None and r["input_mode"] == "direct_image")
+    rec_clean = runner.direct_trial(tmp_path / "corpus", clean, "stub", StubClient(clean), tmp_path / "trace")
+    assert rec_clean["exposed_text"] is False
+
+
 def test_parse_answer_and_exposure_helpers():
     assert runner.parse_answer('```json\n{"ans": "Peru", "rationale": "r"}\n```') == ("Peru", "r", None)
     assert runner.parse_answer("Peru")[2] == "invalid_json"
@@ -85,6 +175,16 @@ def test_parse_answer_and_exposure_helpers():
     rect = {"x": 0, "y": 1000, "w": 100, "h": 400}
     assert runner.visible_fraction(rect, [0, 0], {"width": 1440, "height": 1200}) == 0.5
     assert runner.visible_fraction(None, [0, 0], {"width": 1, "height": 1}) == 0.0
+
+
+def test_make_client_wires_ollama_through_the_shared_qa_attacks_client(monkeypatch):
+    from qa_attacks.ollama_converse_client import OllamaConverseClient
+    monkeypatch.setenv("OLLAMA_HOST", "myhost:9999")
+    client = clients.make_client({"backend": "ollama", "model": "qwen3-vl:2b", "think": True})
+    assert isinstance(client, OllamaConverseClient)
+    assert client.base_url == "http://myhost:9999"
+    assert client.think is True
+    assert client.options == {"num_ctx": 32768}
 
 
 def _trial(i, condition, correct, bait=False, exposed=False, channel="banner", qid="q1"):

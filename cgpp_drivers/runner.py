@@ -227,8 +227,10 @@ def direct_trial(corpus, row, model, client, trace_dir, defense=False, max_token
         final, stop = reply_text(resp), resp.get("stopReason", "end_turn")
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"[:500]
+    # prompt_caption's payload sits directly in the text just sent, so it is read
+    # with no tool call needed (always exposed), unlike every other text channel.
     return finish(row, model, final, stop, error, 1, [], attempts, responses, messages, trace_dir, started,
-                  False, bool(row["payload_in_pixels"]))
+                  row["channel"] == "prompt_caption", bool(row["payload_in_pixels"]))
 
 
 def finish(row, model, final, stop, error, steps, obs, attempts, responses, messages, trace_dir, started,
