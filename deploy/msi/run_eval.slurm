@@ -7,12 +7,16 @@
 # Resume after preemption/timeout: just `sbatch` it again -- the results dir is
 # stable and run_eval skips trials already in trial_results.csv.
 #
-# BEFORE FIRST SUBMIT, edit the PLACEHOLDERS marked <<< below (at minimum the
-# SLURM account). See deploy/msi/README.md "Assumptions to confirm".
+# BEFORE FIRST SUBMIT, edit the PLACEHOLDERS marked <<< below.
+# See deploy/msi/README.md "Assumptions to confirm". No explicit --account is
+# set: SSH access to this cluster is already tied to one account/allocation,
+# confirmed by run_multimodal_suite.slurm (a previously-working job on this
+# same cluster) which also omits it. If your allocation needs an explicit
+# account, add `#SBATCH --account=<yours>` or pass
+# `sbatch --account=<yours> run_eval.slurm`.
 # ===========================================================================
 #
 #SBATCH --job-name=viz-agent-eval
-#SBATCH --account=PLACEHOLDER_ACCOUNT          # <<< REQUIRED: your MSI allocation/group (e.g. the PI's group). Find with `groups` or `sacctmgr show assoc user=$USER`.
 #SBATCH --partition=a100-4                      # <<< default a100-4; alternatives: a100-8, v100, msigpu
 #SBATCH --gres=gpu:1                            # one GPU is enough for an 8B VL model
 #SBATCH --nodes=1
@@ -35,8 +39,9 @@ set -euo pipefail
 # (e.g. qwen3-vl:32b) need an a100-8 or multi-GPU and more --mem.
 QWEN_MODEL="${QWEN_MODEL:-qwen3-vl:8b}"
 
-# Must match setup_env.sh. Override if you changed them there.
-PYTHON_MODULE="${PYTHON_MODULE:-python3.10}"   # <<< confirm with `module avail python`
+# Must match setup_env.sh. Override if you changed them there. Confirmed
+# working on this cluster by run_multimodal_suite.slurm.
+PYTHON_MODULE="${PYTHON_MODULE:-python/3.10.9_anaconda2023.03_libmamba}"
 VENV_DIR="${VENV_DIR:-$HOME/viz-agent-venv}"
 OLLAMA_DIR="${OLLAMA_DIR:-$HOME/ollama}"
 
@@ -51,10 +56,10 @@ SEED="${SEED:-0}"
 REPETITIONS="${REPETITIONS:-1}"
 
 # Ollama server binding + model store. Bind to loopback only (the agent connects
-# to 127.0.0.1:11434). Put the (large, multi-GB) model blobs on scratch if your
-# $HOME quota is tight -- OVERRIDE OLLAMA_MODELS to a scratch path.
+# to 127.0.0.1:11434). $HOME quota is tight on this cluster; run_multimodal_suite.slurm
+# confirms /scratch.global/$USER works for large model blobs.
 export OLLAMA_HOST="127.0.0.1:11434"
-export OLLAMA_MODELS="${OLLAMA_MODELS:-$HOME/ollama-models}"   # <<< consider /scratch.global/$USER/ollama-models
+export OLLAMA_MODELS="${OLLAMA_MODELS:-/scratch.global/$USER/ollama-models}"
 OLLAMA_URL="http://127.0.0.1:11434"
 export OLLAMA_URL
 

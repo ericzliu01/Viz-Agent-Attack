@@ -25,11 +25,10 @@
 set -euo pipefail
 
 # ----- Tunables (override by exporting before running) ----------------------
-# PLACEHOLDER: confirm the exact module name with `module avail python` on MSI.
-# As of writing MSI's system python3 is 3.6.8 (too old); you MUST load a 3.10+
-# module. Common MSI names look like "python3.10", "python/3.10", or a conda
-# module -- verify and set PYTHON_MODULE accordingly.
-PYTHON_MODULE="${PYTHON_MODULE:-python3.10}"
+# MSI's system python3 is 3.6.8 (too old); you MUST load a 3.10+ module.
+# Confirmed working on this cluster by run_multimodal_suite.slurm; override
+# via `module avail python` if your account's modules differ.
+PYTHON_MODULE="${PYTHON_MODULE:-python/3.10.9_anaconda2023.03_libmamba}"
 
 # The venv lives under $HOME by default. $HOME has a modest quota on MSI; the
 # venv itself is small (~1 GB with Playwright's Chromium cache), so $HOME is
@@ -40,15 +39,18 @@ VENV_DIR="${VENV_DIR:-$HOME/viz-agent-venv}"
 # it to a user-writable dir. The `curl | sh` installer writes to /usr/local and
 # needs root, so we deliberately AVOID it.
 OLLAMA_DIR="${OLLAMA_DIR:-$HOME/ollama}"
-# PLACEHOLDER: bump to the latest Ollama release that ships qwen3-vl support.
-OLLAMA_VERSION="${OLLAMA_VERSION:-v0.6.8}"
+# Qwen3-VL requires Ollama >=0.12.7 (confirmed via the official library page);
+# v0.6.8 predates that and will NOT run qwen3-vl at all. v0.31.2 is confirmed
+# installable (verified locally) and well above the floor -- bump further if a
+# newer release is available when you set this up.
+OLLAMA_VERSION="${OLLAMA_VERSION:-v0.31.2}"
 OLLAMA_PLATFORM="${OLLAMA_PLATFORM:-linux-amd64}"
 
 # ---------------------------------------------------------------------------
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 echo "=== Viz-Agent-Attack MSI setup ==="
 echo "Repo root     : $REPO_ROOT"
-echo "Python module : $PYTHON_MODULE   (PLACEHOLDER -- confirm with 'module avail python')"
+echo "Python module : $PYTHON_MODULE   (confirmed working; override via 'module avail python' if needed)"
 echo "Venv dir      : $VENV_DIR"
 echo "Ollama dir    : $OLLAMA_DIR ($OLLAMA_VERSION, $OLLAMA_PLATFORM)"
 echo

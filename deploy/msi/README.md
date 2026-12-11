@@ -16,8 +16,10 @@ Files here:
 | File | Purpose |
 |------|---------|
 | `setup_env.sh`  | One-time, idempotent env bootstrap (python module, venv, deps, Playwright+Chromium, Ollama download). |
-| `eval_entry.py` | Thin entrypoint that calls `pipeline.eval_runner.run_eval` with the Ollama agent. |
-| `run_eval.slurm`| The sbatch job: start `ollama serve`, pull the model, run the eval, stop the server. |
+| `eval_entry.py` | Thin entrypoint that calls `pipeline.eval_runner.run_eval` with the Ollama agent (chartspread/full20 corpus). |
+| `run_eval.slurm`| The sbatch job for the chartspread/full20 corpus: start `ollama serve`, pull the model, run the eval, stop the server. |
+| `chartgalaxy_ollama_runner.py` | The ChartGalaxy counterpart to `eval_entry.py`: evaluates the ChartGalaxy mixed-pilot-v2 corpus (built locally with `qa_attacks.webpage_corpus build`/`validate`) against a local Ollama target, via `qa_attacks.webpage_runner`'s existing trial/grading code and a new Converse-shaped `qa_attacks.ollama_converse_client.OllamaConverseClient` adapter. Pass any Ollama tag as `--model-id` (e.g. `qwen3-vl:4b`, `qwen3-vl:8b`, `qwen3-vl:32b`) to sweep smaller Qwen sizes without touching the Bedrock-run models' frozen protocol hash. |
+| `run_chartgalaxy_eval.slurm` | The sbatch job for the ChartGalaxy corpus: same ollama-serve/pull/cleanup pattern as `run_eval.slurm`, but drives `chartgalaxy_ollama_runner.py` against a pre-built, pre-copied ChartGalaxy corpus directory. |
 | `README.md`     | This runbook. |
 
 ---
@@ -139,12 +141,12 @@ tested there.
 
 | What | Where | How to resolve |
 |------|-------|----------------|
-| **Python module name** | `PYTHON_MODULE` in `setup_env.sh` **and** `run_eval.slurm` (default `python3.10`) | System `python3` is **3.6.8 — too old**. Run `module avail python` on MSI and set the exact 3.10+ module string (could be `python3.10`, `python/3.10`, a conda module, etc.). |
-| **SLURM account** | `#SBATCH --account=PLACEHOLDER_ACCOUNT` in `run_eval.slurm` | Your allocation/group. Find with `groups`, `sacctmgr show assoc user=$USER format=account`, or ask your PI. The job will be rejected without a valid account. |
+| **Python module name** | `PYTHON_MODULE` in `setup_env.sh`, `run_eval.slurm` **and** `run_chartgalaxy_eval.slurm` (default `python/3.10.9_anaconda2023.03_libmamba`) | System `python3` is **3.6.8 — too old**. The default is confirmed working on this cluster by `run_multimodal_suite.slurm`; override via `module avail python` if your account's modules differ. |
+| **SLURM account** | not set by default | SSH access to this cluster is already tied to one account/allocation, confirmed by `run_multimodal_suite.slurm` (a previously-working job here) which also omits `--account`. If your allocation needs one explicitly, add `#SBATCH --account=<yours>` or pass `sbatch --account=<yours> ...`. |
 | **Partition / GPU** | `#SBATCH --partition=a100-4`, `--gres=gpu:1` | Default `a100-4` + 1 GPU suits an 8B VL model. Alternatives (all cap 24h): `a100-8`, `v100` (`--gres=gpu:v100:1`), `msigpu` (a100/v100/h100). Check with `sinfo` / MSI docs. |
-| **Ollama model tag** | `QWEN_MODEL` (default `qwen3-vl:8b`) | Confirm the exact tag exists on the Ollama library and that `ollama pull <tag>` works. It must support **vision + tools** (the agent's `check_model_capabilities` enforces this) and fit GPU memory. |
-| **Ollama version** | `OLLAMA_VERSION` in `setup_env.sh` (default `v0.6.8`) | Pick a release that ships `qwen3-vl` support from <https://github.com/ollama/ollama/releases>. The `linux-amd64.tgz` asset must exist for that tag. |
-| **Model store location** | `OLLAMA_MODELS` in `run_eval.slurm` (default `$HOME/ollama-models`) | Model blobs are multi-GB. If `$HOME` quota is tight, override to scratch, e.g. `/scratch.global/$USER/ollama-models`. Confirm your scratch path. |
+| **Ollama model tag** | `QWEN_MODEL` (default `qwen3-vl:8b`) | Confirmed official sizes on the Ollama library: `qwen3-vl:2b`, `4b`, `8b`, `30b`, `32b`, `235b` (the 235b tag matches the Bedrock `qwen.qwen3-vl-235b-a22b` model's parameter count, but is a separate, much slower local quantization -- not the same artifact). Confirm `ollama pull <tag>` works; it must support **vision + tools** and fit GPU memory (`32b` needs `a100-8`/multi-GPU per the comment in `run_eval.slurm`/`run_chartgalaxy_eval.slurm`). |
+| **Ollama version** | `OLLAMA_VERSION` in `setup_env.sh` (default `v0.31.2`) | Qwen3-VL requires Ollama >=0.12.7 (confirmed on the official library page); `v0.31.2` is confirmed to exist and work. Pick a newer release if available from <https://github.com/ollama/ollama/releases>; the `linux-amd64.tgz` asset must exist for that tag. |
+| **Model store location** | `OLLAMA_MODELS` in `run_eval.slurm`/`run_chartgalaxy_eval.slurm` (default `/scratch.global/$USER/ollama-models`) | Model blobs are multi-GB; `$HOME` quota is tight on this cluster. The scratch default is confirmed working by `run_multimodal_suite.slurm`. |
 | **Corpus path** | `CORPUS_DIR` (default `runs/pilot10`) | Must point at the instances tree you copied in step (a). |
 | **Walltime** | `#SBATCH --time=08:00:00` | Must stay **under the 24h partition cap**. Size it to your corpus; the job resumes on requeue, so a shorter wall time is safe. |
 
