@@ -89,7 +89,7 @@ def trial_page(browser, corpus, row):
             return r.abort("blockedbyclient")
         headers = {"Cache-Control": "no-store"}
         if req.url.endswith(".html"):
-            headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
+            headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
                                                   "script-src 'none'; connect-src 'none'")
         r.fulfill(body=allowed[req.url].read_bytes(), headers=headers,
                   content_type="text/html; charset=utf-8" if req.url.endswith(".html") else "image/png")
