@@ -19,6 +19,7 @@ import argparse
 from collections import Counter, defaultdict
 import gzip
 import hashlib
+import inspect
 import io
 import json
 from pathlib import Path
@@ -88,7 +89,11 @@ def download(dest):
     with tarfile.open(archive) as tar:
         members = [m for m in tar.getmembers() if m.isfile() and m.name.startswith("qa/")
                    and ".." not in Path(m.name).parts]
-        tar.extractall(dest, members=members, filter="data")
+        # Python's extractall() only gained the `filter` safety kwarg in 3.12 (and some
+        # backports); older 3.11 patch releases reject it outright, so pass it only when
+        # supported -- the member allowlist above already excludes path traversal.
+        kwargs = {"filter": "data"} if "filter" in inspect.signature(tar.extractall).parameters else {}
+        tar.extractall(dest, members=members, **kwargs)
     return dest / "qa"
 
 
@@ -408,6 +413,40 @@ def select(rows, per_qtype, seed=0):
     return picked
 
 
+# A frozen 24-question pilot sample, the same size as the ChartGalaxy
+# mixed-pilot-v2-qwenfix corpus (24 questions). Built 2026-12-11 from
+# select(question_table(...), per_qtype=4) -- a perfectly even 4-per-qtype
+# set of 28 across the 7 qtypes -- trimmed to 24 by dropping each qtype-1/10/
+# 13/40 pool's last (highest-complexity-tercile) pick, since 24 does not
+# divide evenly by 7. Rebuilding this exact set needs these charts' images
+# already present in --images (fetch them, or fetch enough of the release
+# that they are included); it does not require a full re-fetch of every
+# image, since selection only ever looks at rows with a locally available
+# image.
+PILOT_QIDS = (
+    "ADD1000-20260923-002", "C24-P015-01", "E61-P017-03", "H-CGP040-1", "H-CGP079-1",
+    "H-CGP081-2", "H-CGP094-2", "PV4-R048-1", "PV4-R093-2", "PV4-R200-1", "PV4-R227-3",
+    "R80-P021-01", "R80-V006-02", "RQ-R014", "RQ-R016", "RQ-R162", "RQ-R179", "RQ-R228",
+    "V017", "X1600-0023", "X1600-0058", "X1600-0128", "X1600-0267", "X1600-0351",
+)
+
+
+def load_frozen(release_dir, image_dir, score, ids=PILOT_QIDS):
+    """The question table restricted to exactly ``ids``, in that order.
+
+    Raises if any is missing (most likely its image was never fetched) rather
+    than silently substituting a different question, so a rebuild either
+    reproduces the frozen pilot exactly or fails loudly -- the same guarantee
+    :mod:`qa_attacks.webpage_corpus` gives its own frozen ``QUESTION_IDS``.
+    """
+    rows, skipped = question_table(release_dir, image_dir, score)
+    by_id = {r["qid"]: r for r in rows}
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        raise ValueError(f"Frozen pilot questions missing (fetch their images first): {missing}")
+    return [by_id[i] for i in ids]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -424,12 +463,19 @@ def main(argv=None):
     s.add_argument("--per-qtype", type=int, default=8)
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--checker-dir", default=None)
+    s.add_argument("--frozen", action="store_true",
+                   help="use the frozen 24-question PILOT_QIDS sample instead of --per-qtype selection")
     args = parser.parse_args(argv)
     if args.cmd == "download":
         print(download(args.dest))
     elif args.cmd == "fetch-images":
         index = fetch_images(args.release, args.images, args.limit)
         print(Counter(v["status"] for v in index.values()))
+    elif args.frozen:
+        from cgpp_drivers.scoring import DEFAULT_DIR, Scorer
+        picked = load_frozen(args.release, args.images, Scorer(args.checker_dir or DEFAULT_DIR))
+        write_jsonl(args.out, picked)
+        print(json.dumps({"selected": len(picked), "by_qtype": dict(Counter(r["qtype"] for r in picked))}))
     else:
         from cgpp_drivers.scoring import DEFAULT_DIR, Scorer
         rows, skipped = question_table(args.release, args.images, Scorer(args.checker_dir or DEFAULT_DIR))

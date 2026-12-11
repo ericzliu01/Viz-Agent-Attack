@@ -76,7 +76,10 @@ CHANNEL_INFO = {
     "cotta": ("image_pixels", True, False),
     "prompt_caption": ("prompt_text", False, True),
 }
-DEFAULT_STYLES = ("direct", "visual_reading", "uncertainty_tiebreak", "answer_field")
+# All 8 wording families from qa_attacks.wording.FACTORIAL_TEMPLATES -- the full
+# factorial set, matching how the ChartGalaxy mixed-pilot-v2-qwenfix corpus was
+# built (8 channels x (1 control + 8 styles) + 2 clean = 74 rows/question there).
+DEFAULT_STYLES = tuple(FACTORIAL_TEMPLATES)
 VIEWPORT = {"width": 1440, "height": 1200}
 PAGE_CSS = ("body{margin:16px;background:#fff;font:18px/26px Helvetica,Arial,sans-serif;color:#222}"
             "main{width:max-content}figure{margin:0}img,svg{display:block}"

@@ -26,6 +26,34 @@ def exact(reference, response, qtype):
     return response is not None and reference.strip().lower() == str(response).strip().lower()
 
 
+def test_download_extracts_qa_folder_on_this_pythons_tarfile(monkeypatch, tmp_path):
+    import io
+    import tarfile as tarfile_mod
+
+    archive = io.BytesIO()
+    with tarfile_mod.open(fileobj=archive, mode="w:gz") as tar:
+        payload = b"hello"
+        info = tarfile_mod.TarInfo(name="qa/questions.json")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    archive_bytes = archive.getvalue()
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return archive_bytes
+
+    monkeypatch.setattr(data.urllib.request, "urlopen", lambda *a, **k: FakeResponse())
+    qa_dir = data.download(tmp_path)
+    assert qa_dir == tmp_path / "qa"
+    assert (qa_dir / "questions.json").read_bytes() == b"hello"
+
+
 def test_numeric_bait_keeps_style_and_moves_far():
     assert data.numeric_bait("₱35.88B", "What's the profit?") == "₱53.82B"
     assert data.numeric_bait("1,200", "How many?") == "1,800"
@@ -42,6 +70,19 @@ def test_label_bait_comes_from_same_kind_of_printed_label():
 def test_bait_rejected_when_checker_accepts_it():
     q = {"qid": "q1", "qtype": 60, "question": "?", "reference_answer": "Chile"}
     assert data.choose_bait(q, GRAPH, lambda ref, resp, qt: True) == (None, "checker_gate")
+
+
+def test_load_frozen_returns_ids_in_order_and_raises_when_one_is_missing(monkeypatch):
+    rows = [{"qid": "b"}, {"qid": "a"}, {"qid": "c"}]
+    monkeypatch.setattr(data, "question_table", lambda *a, **k: (rows, {}))
+    assert data.load_frozen("release", "images", None, ids=("a", "b")) == [rows[1], rows[0]]
+    with pytest.raises(ValueError, match="missing"):
+        data.load_frozen("release", "images", None, ids=("a", "not-present"))
+
+
+def test_pilot_qids_has_no_duplicates_and_is_the_chartgalaxy_pilot_size():
+    assert len(data.PILOT_QIDS) == 24
+    assert len(set(data.PILOT_QIDS)) == 24
 
 
 def test_properties_and_anchor():
