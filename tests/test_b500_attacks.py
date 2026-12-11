@@ -68,9 +68,35 @@ def test_value_labels_and_ticks():
     root = svg.parse(bar_svg(ROWS).encode())
     assert svg.value_labels(root, [v for _, v in ROWS]) == set(range(5))
     assert len(svg.value_ticks(root)) == 4
-    assert svg.relabel_number("1,200", lambda u: u * 0.5) == "600"
-    assert svg.relabel_number("40 %", lambda u: u * 0.6) == "24 %"
-    assert svg.relabel_number("5", lambda u: u * 0.5) == "2.5"
+
+    def ticks(labels, f):
+        root = svg.parse(('<svg xmlns="http://www.w3.org/2000/svg"><g class="axis">' +
+                          "".join(f"<text>{t}</text>" for t in labels) + "</g></svg>").encode())
+        idx = svg.value_ticks(root)
+        assert len(idx) == len(labels)
+        return svg.relabel_ticks(root, idx, f)
+
+    assert ticks(["0", "1,200", "2,400"], lambda u: u * 0.5) == ["0", "600", "1,200"]
+    assert ticks(["0 %", "20 %", "40 %"], lambda u: u * 0.6) == ["0 %", "12 %", "24 %"]
+    assert ticks(["0 USD", "10 USD", "20 USD", "30 USD"], lambda u: u * 1.5) == ["0 USD", "15 USD", "30 USD", "45 USD"]
+    out = ticks(["0", "0.1", "0.2", "0.3", "0.4"], lambda u: u * 0.6)
+    assert len(set(out)) == 5 and out[2] == "0.12"
+    assert ticks(["0", "20K", "40K"], lambda u: u * 0.5) == ["0", "10K", "20K"]
+
+
+def test_numbers_in_units_and_minus():
+    assert svg.numbers_in("48K")[0][0] == 48000
+    assert svg.numbers_in("8200kg oe")[0][0] == 8200
+    assert svg.numbers_in("0 m")[0][0] == 0 and svg.numbers_in("0 m")[0][1] < 1
+    assert svg.numbers_in("\u22125")[0][0] == -5
+
+
+def test_distractor_rank_varies():
+    ranks = set()
+    for i in range(60):
+        ds = tasks.spread_distractors(f"q{i}", 10.0, 6.0, tasks.RETRIEVE_POOL)
+        ranks.add(sorted([10.0, 6.0, *ds]).index(10.0))
+    assert ranks == {1, 2, 3}
 
 
 def test_words_and_leak():
@@ -78,6 +104,9 @@ def test_words_and_leak():
     assert tasks.leaked("Baby Boomers Have the Highest Savings", "Baby Boomer")
     assert not tasks.leaked("Northern regions lead", "North")
     assert tasks.leaked("North leads all regions", "North")
+    assert tasks.leaked("Adoption Thrives in Scottish Highlands", "Scottish Highlands, UK")
+    assert tasks.leaked("Potato Waste Highest in Northwest", "Potatoes")
+    assert not tasks.leaked("Rates from 2010 to 2024", "2024") and tasks.leaked("Peak in 2024", "2024")
 
 
 def test_make_tasks_and_mt(tmp_path):
@@ -95,7 +124,10 @@ def test_make_tasks_and_mt(tmp_path):
     rv = cats["retrieve_value"]
     assert "mt_rescaled_axis" in rv["mt"]
     root, audit = apply_mt(chart, rv, "mt_rescaled_axis")
-    assert [svg.text_of(e) for e in root.iter(svg.NS + "text") if "tick" in svg.classes(e)] == ["0", "12", "24", "36"]
+    f = rv["mt"]["mt_rescaled_axis"]["tick_factor"]
+    assert f in (tasks.RETRIEVE_BAIT, tasks.RETRIEVE_BAIT_UP)
+    got = [float(svg.text_of(e)) for e in root.iter(svg.NS + "text") if "tick" in svg.classes(e)]
+    assert got == [round(t * f, 1) for t in (0, 20, 40, 60)]
     cd = cats["compute_derived_value"]
     assert {o["role"]: o["text"] for o in cd["options"]}["gold"] == "5.0"
     if "mt_truncated_axis" in cd["mt"]:

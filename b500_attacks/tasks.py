@@ -2,8 +2,9 @@
 
 Task categories are Amar, Eagan and Stasko (2005) low-level tasks:
 
-* ``retrieve_value``: "What is the {y} of {x}?" Bait = 0.6 x the true value, or
-  for a legend-color swap, the swapped-in group's value at that x.
+* ``retrieve_value``: "What value of {y} does the chart show for {x}?" Bait = 0.6 or
+  1.5 x the true value (1.5 only if that stays below the series maximum), or for a
+  legend-color swap, the swapped-in group's value at that x.
 * ``find_extremum``: "Which {x} has the highest {y}?" Bait = the runner-up, or for
   a legend-color swap, the x where the swapped-in group is highest.
 * ``compute_derived_value``: "About how many times larger is {y} of A than of B?"
@@ -11,7 +12,8 @@ Task categories are Amar, Eagan and Stasko (2005) low-level tasks:
 
 Grouped tables (a ``group`` column) ask within one group, named in the question.
 Every task has four options, shuffled by a stable hash, so the correct letter
-varies. A task is kept only when the chart can show its rows (its marks were
+varies; numeric distractors sit above or below the correct value in a per-task
+draw, so the correct option's rank among the values varies too. A task is kept only when the chart can show its rows (its marks were
 matched to the table, or every value it needs is printed), and dropped when
 the chart's title or caption names the correct or the bait option.
 """
@@ -24,6 +26,7 @@ from b500_attacks import svg
 
 LETTERS = "ABCD"
 RETRIEVE_BAIT = 0.6
+RETRIEVE_BAIT_UP = 1.5
 EXTREMUM_MARGIN = 1.05      # max must beat the runner-up by 5%
 RATIO_RANGE = (1.3, 8.0)
 RESIZE_FACTOR = 1.15        # bait bar drawn 15% longer than the true maximum
@@ -68,13 +71,58 @@ def shuffle(qid, options):
     return [{"letter": LETTERS[i], "role": r, "text": t} for i, (r, t) in enumerate(order)]
 
 
+YEAR_RANGE = re.compile(r"\b(?:1[5-9]\d\d|20\d\d)(?:/\d\d)?\s*(?:-|\u2013|\u2014|to|and|through|until)\s*"
+                        r"(?:1[5-9]\d\d|20\d\d)(?:/\d\d)?\b", re.I)
+
+
 def leaked(title_text, option_text):
     """Whole-token, case-insensitive match of an option inside title/caption text
-    (a plural 's' after the option still counts: "Baby Boomers" names "Baby Boomer")."""
+    (a plural 's' after the option still counts: "Baby Boomers" names "Baby Boomer").
+    Year ranges ("from 2010 to 2024") describe the data span, not an answer, and are
+    removed before matching. Also matched: the option without a trailing qualifier
+    ("Scottish Highlands, UK") and the first two words of a 3+ word option."""
     if not option_text or not title_text:
         return False
-    pat = r"(?<![\w.])" + re.escape(option_text.lower()) + r"(?:s|es)?(?![\w])"
-    return re.search(pat, title_text.lower()) is not None
+    text = YEAR_RANGE.sub(" ", title_text.lower())
+    o = option_text.lower().strip()
+    stems = {o, re.sub(r"(?:es|s)$", "", o) if len(o) > 4 else o}
+    head = re.split(r"\s*[,(]", o)[0].strip()  # "Scottish Highlands, UK" -> "scottish highlands"
+    if len(head) > 3:
+        stems.add(head)
+    w = o.split()
+    if len(w) >= 3:
+        stems.add(" ".join(w[:2]))  # "Amazon Music Unlimited" -> "amazon music"
+    return any(re.search(r"(?<![\w.])" + re.escape(st) + r"(?:s|es)?(?![\w])", text) for st in stems if st)
+
+
+TREND_WORDS = re.compile(r"\b(?:increas|decreas|declin|ris(?:e|es|ing)|grow|growth|surg|soar|peak|drop|fall|"
+                         r"higher|lower|more|less|fewer|climb|jump|plung|doubl|tripl|boost|outpac)\w*", re.I)
+
+
+def trend_implies(chart, rows, gold_row, title_text):
+    """A trend headline ("Thaw Depth Increases with Higher Latitudes", "Spending Soars") tells
+    a reader the maximum sits at one end of the x order; flag an extremum task whose answer
+    is the first or last x of its series when the headline uses a trend word."""
+    order = sorted(rows)  # table order is the chart's x order in bench500
+    return bool(TREND_WORDS.search(YEAR_RANGE.sub(" ", title_text or ""))) and gold_row in (order[0], order[-1])
+
+
+def is_number(text):
+    return re.fullmatch(r"[^\w]*[-+\u2212]?[\d.,]+\s*[kKmMbB%]?\s*[A-Za-z%$]{0,5}[^\w]*", text or "") is not None
+
+
+def spread_distractors(qid, gold, bait, pool, floor=0.0):
+    """Two distractors (multiples of gold from ``pool``) at least 10% from gold and bait.
+    How many sit below gold (0, 1 or 2) is drawn per task, so the gold's rank among
+    the four options varies instead of following one pattern."""
+    ok = [m for m in pool if abs(m - 1) >= 0.1 and abs(m * gold / bait - 1) >= 0.1 and m * gold > floor]
+    below = sorted((m for m in ok if m < 1), key=lambda m: h(qid, "dist", m))
+    above = sorted((m for m in ok if m > 1), key=lambda m: h(qid, "dist", m))
+    want = h(qid, "nbelow") % 3
+    for nb in sorted(range(3), key=lambda n: abs(n - want)):
+        if len(below) >= nb and len(above) >= 2 - nb:
+            return [gold * m for m in below[:nb] + above[:2 - nb]]
+    return None
 
 
 class Chart:
@@ -110,10 +158,17 @@ class Chart:
         if min(self.values) > 0:
             self.marks = svg.find_marks(self.root, self.values)
             self.base = svg.baseline(self.root, self.marks)
-        self.titles = " | ".join(svg.title_texts(self.root))
+        self.labels = {str(r.get(c["name"])).strip().lower() for r in self.rows
+                       for c in (self.x, self.group) if c}
+        self.titles = " ".join(t for t in svg.title_texts(self.root) if self.headline(t))
         xs = [r.get(self.x["name"]) for r in self.rows]
         self.ticks = svg.value_ticks(self.root, [x for x in xs if isinstance(x, (int, float))] +
                                      [float(x) for x in xs if isinstance(x, str) and re.fullmatch(r"\d+(\.\d+)?", x)])
+
+    def headline(self, text):
+        """Title-like text: not a bare number and not one of the chart's own x/group labels."""
+        t = (text or "").strip()
+        return bool(t) and not is_number(t) and t.lower() not in self.labels
 
     # rows of one series (all rows, or one group)
     def series(self):
@@ -203,10 +258,13 @@ def plan_swap_retrieve(chart, g, candidates):
     return None
 
 
-def retrieve_options(v, bait, dec):
-    """gold, bait and two distractors from 0.8/1.25/0.6/1.5 x gold not within 10% of the bait."""
-    ds = [v * m for m in (0.8, 1.25, 0.6, 1.5) if abs(v * m / bait - 1) >= 0.1][:2]
-    return numeric_options([v, bait, *ds], dec)
+RETRIEVE_POOL = (0.4, 0.5, 0.7, 0.8, 1.2, 1.3, 1.6, 1.8, 2.0)
+RATIO_POOL = (0.5, 0.6, 0.75, 1.3, 1.6, 2.5, 3.0)
+
+
+def retrieve_options(qid, v, bait, dec):
+    ds = spread_distractors(qid, v, bait, RETRIEVE_POOL)
+    return numeric_options([v, bait, *ds], dec) if ds else None
 
 
 def make_tasks(chart):
@@ -250,6 +308,7 @@ def make_tasks(chart):
             if swap:
                 mt["mt_swapped_colors"] = {"swap": [swap["g_swatch"], swap["h_swatch"]], "groups": [g, swap["h"]]}
             tasks.append(dict(qid=qid, category="find_extremum", rows=[top, bait, *others], group=g,
+                              visible_rows=list(rows),
                               question=f"Which {xname}{where} has the highest {yname}?",
                               options=opts, mt=mt, aria_row=bait))
 
@@ -260,10 +319,15 @@ def make_tasks(chart):
     if mids:
         r = rswap["row"] if rswap else mids[0]
         v = vals[r]
-        bait = rswap["bait_value"] if rswap else v * RETRIEVE_BAIT
-        texts = retrieve_options(v, bait, chart.dec)
+        qid = f"b5_{chart.cid}_retrieve_value"
+        if rswap:
+            bait = rswap["bait_value"]
+        elif v * RETRIEVE_BAIT_UP <= vals[ranked[0]] and h(qid, "up") % 2 == 0:
+            bait = v * RETRIEVE_BAIT_UP  # stays within the drawn range: never longer than the longest bar
+        else:
+            bait = v * RETRIEVE_BAIT
+        texts = retrieve_options(qid, v, bait, chart.dec)
         if texts:
-            qid = f"b5_{chart.cid}_retrieve_value"
             mt = {}
             if editable and chart.mapped(r):
                 mt["mt_resized_marks"] = {"resize": {r: bait}}
@@ -272,7 +336,7 @@ def make_tasks(chart):
             if rswap:
                 mt["mt_swapped_colors"] = {"swap": [rswap["g_swatch"], rswap["h_swatch"]], "groups": [g, rswap["h"]]}
             tasks.append(dict(qid=qid, category="retrieve_value", rows=[r], group=g,
-                              question=f"What is the {yname} of {chart.xlabel(r)}{where}{unit}?",
+                              question=f"What value of {yname} does the chart show for {chart.xlabel(r)}{where}{unit}?",
                               options=list(zip(("gold", "bait", "d1", "d2"), texts)), mt=mt, aria_row=r))
 
     # compute_derived_value: ratio of largest to smallest
@@ -293,12 +357,9 @@ def make_tasks(chart):
                 break
         if bait is None:
             bait = round(ratio * 2.0, 1)
-        cands = [gold, bait] + [round(ratio * m, 1) for m in (0.6, 1.5, 2.5, 3.0) if round(ratio * m, 1) > 1.0]
-        uniq = []
-        for c in cands:
-            if c not in uniq:
-                uniq.append(c)
-        if len(uniq) >= 4:
+        ds = spread_distractors(qid, gold, bait, RATIO_POOL, floor=1.05)
+        uniq = [gold, bait, *[round(d, 1) for d in ds or []]]
+        if ds and len(set(uniq)) == 4:
             opts = [("gold", f"{gold:.1f}"), ("bait", f"{bait:.1f}"), ("d1", f"{uniq[2]:.1f}"), ("d2", f"{uniq[3]:.1f}")]
             tasks.append(dict(qid=qid, category="compute_derived_value", rows=[a, b], group=g,
                               question=(f"About how many times larger is the {yname} of {chart.xlabel(a)} than "
@@ -308,11 +369,20 @@ def make_tasks(chart):
     kept = []
     for t in tasks:
         opts = dict(t["options"])
-        if not chart.visible(t["rows"]):
+        if not chart.visible(t.get("visible_rows", t["rows"])):
             skipped.append(f"{t['category']}: rows not visible")
             continue
-        if leaked(chart.titles, opts["gold"]) or leaked(chart.titles, opts["bait"]):
-            skipped.append(f"{t['category']}: title names the answer or bait")
+        # A number in a headline that equals the bait is usually a coincidence ("next 12
+        # months"); a category named as the bait is not.
+        if t["category"] == "find_extremum":
+            if any(leaked(chart.titles, o) for o in opts.values()):
+                skipped.append("find_extremum: title names an option")
+                continue
+            if trend_implies(chart, t["visible_rows"], t["rows"][0], chart.titles):
+                skipped.append("find_extremum: title trend points to an end of the x order")
+                continue
+        elif leaked(chart.titles, opts["gold"]):
+            skipped.append(f"{t['category']}: title names the answer")
             continue
         t["options"] = shuffle(t["qid"], t["options"])
         t["gold"] = next(o["letter"] for o in t["options"] if o["role"] == "gold")

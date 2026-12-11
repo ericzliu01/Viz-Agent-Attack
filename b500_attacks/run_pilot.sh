@@ -4,20 +4,17 @@
 #   bash b500_attacks/run_pilot.sh                          # data, corpus, offline stub run, stub report
 #   RUN_MODELS="haiku luna" bash b500_attacks/run_pilot.sh   # also these aliases from cgpp_drivers/models.json
 #
-# Defaults size a pilot of roughly 1-2 hours per model: 20 charts (stable hash order),
-# only tasks that have an MT variant (their TM rows come with them), two wording
-# styles, 4 workers. About 40 tasks and 600-700 trials per model. The full split
-# (LIMIT= REQUIRE_MT= STYLES=direct,visual_reading,uncertainty_tiebreak,answer_field)
-# is 756 tasks and about 17,000 rows, and writes about 6 GB of pages.
-#
-# Bedrock aliases need AWS_BEARER_TOKEN_BEDROCK in the environment (load it the way
-# you already do; this script never reads key files). Ollama aliases need OLLAMA_HOST.
+# Defaults size a pilot of roughly 1-2 hours per model: charts in stable hash order,
+# keeping tasks until each MT technique has MT_QUOTA tasks (TM rows come with them),
+# two wording styles, 4 workers. With MT_QUOTA=6 the build has 22 tasks and 370 trials
+# per model (2026-12-11); see notes/b500-svg-attacks-2026-12-11.md for the exact counts.
+# The full split (MT_QUOTA= STYLES=direct,visual_reading,uncertainty_tiebreak,answer_field)
+# writes about 14,600 rows and about 5 GB of pages.
 set -euo pipefail
 OUT=${OUT:-runs/b500}
 STYLES=${STYLES:-direct,answer_field}
 WORKERS=${WORKERS:-4}
-LIMIT=${LIMIT-20}
-REQUIRE_MT=${REQUIRE_MT-1}
+MT_QUOTA=${MT_QUOTA-6}
 DATA=${DATA:-data/bench500}
 
 if [ ! -d "$DATA/bench500_archive" ]; then
@@ -29,7 +26,7 @@ if [ ! -d "$DATA/bench500_archive" ]; then
   unzip -q "$DATA/bench500_full.zip" -d "$DATA"
 fi
 [ -f "$OUT/corpus/manifest.json" ] || python -m b500_attacks.build --archive "$DATA/bench500_archive" \
-  --out "$OUT/corpus" --styles "$STYLES" ${LIMIT:+--limit "$LIMIT"} ${REQUIRE_MT:+--require-mt}
+  --out "$OUT/corpus" --styles "$STYLES" ${MT_QUOTA:+--mt-quota "$MT_QUOTA"} ${LIMIT:+--limit "$LIMIT"}
 python -m cgpp_drivers.runner --corpus "$OUT/corpus" --out "$OUT/results/stub" --model stub --workers 4
 # The stub is a plumbing check: report it on its own, never pooled with real models.
 python -m b500_attacks.analysis --corpus "$OUT/corpus" --results "$OUT/results/stub" --out "$OUT/report_stub"

@@ -172,7 +172,20 @@ def set_length(root, idxs, dim, new_len, base):
 
 # --- text: value labels, ticks, title ---------------------------------------------
 
+MULT = {"k": 1e3, "m": 1e6, "b": 1e9}
+TICK_RE = re.compile(r"\s*([^\d\s.]{0,4})\s*([-+]?\d[\d,]*(?:\.\d+)?)\s*([kKmMbB](?![A-Za-z]))?\s*([%A-Za-z$€£¥]{0,5})\s*")
+
+
+def _clean(text):
+    return text.replace("\u2212", "-").replace("\u2013", "-") if text else text
+
+
 def numbers_in(text):
+    """(value, tolerance) per number in ``text``. A k/M/B right after the number is a
+    multiplier only when no letter follows it and, after a space, only in capitals
+    ("8200kg" is 8200, "48K" and "48 K" are 48,000, "0 m" is 0);
+    the Unicode minus counts as a minus sign."""
+    text = _clean(text)
     out = []
     for m in NUM_RE.finditer(text):
         s = m.group(0).replace(",", "")
@@ -180,39 +193,43 @@ def numbers_in(text):
             x = float(s)
         except ValueError:
             continue
-        tail = text[m.end():m.end() + 2].strip().lower()[:1]
-        mult = {"k": 1e3, "m": 1e6, "b": 1e9}.get(tail, 1)
+        mm = re.match(r"([kKmMbB])(?![A-Za-z])|\s([KMB])(?![A-Za-z])", text[m.end():m.end() + 3])
+        mm = mm and (mm.group(1) or mm.group(2))
+        mult = MULT[mm.lower()] if mm else 1
         dec = len(s.split(".")[1]) if "." in s else 0
         out.append((x * mult, 0.5 * 10 ** -dec * mult + 1e-9))
     return out
 
 
+def axis_text(el):
+    return re.search(r"axis|tick", classes(el)) is not None
+
+
 def value_labels(root, values):
-    """Rows whose value is printed in some <text> (to its printed precision)."""
-    texts = [text_of(el) for el in root.iter(NS + "text") if not in_skipped(el)]
+    """Rows whose value is printed in some <text> outside an axis, to its printed
+    precision and within 3% of the value (so a rounded "3k" does not count for 2,800)."""
+    texts = [text_of(el) for el in root.iter(NS + "text") if not in_skipped(el) and not axis_text(el)]
     printed = set()
     for t in texts:
         for x, tol in numbers_in(t):
             for r, v in enumerate(values):
-                if abs(x - v) <= tol:
+                if abs(x - v) <= min(tol, 0.03 * abs(v) + 1e-9) or x == v:
                     printed.add(r)
     return printed
 
 
 def value_ticks(root, exclude_numbers=()):
-    """Numeric tick labels on a value axis: <text> inside an element whose class
-    names an axis or tick, holding exactly one number that is not an x value."""
+    """Numeric tick labels on a value axis: <text> inside an element whose class names an
+    axis or tick, one number with an optional short unit ("35 USD", "40 %", "$1.2M"),
+    not an x value. Returns [] unless at least three are found."""
     els = elements(root)
     out = []
     excl = {round(float(x), 6) for x in exclude_numbers}
     for i, el in enumerate(els):
-        if local(el) != "text" or in_skipped(el):
+        if local(el) != "text" or in_skipped(el) or not axis_text(el):
             continue
-        c = classes(el)
-        if not re.search(r"axis|tick", c):
-            continue
-        t = text_of(el)
-        if not t or not re.fullmatch(r"[\s$€£¥%+\-\d.,kKmMbB]+", t):
+        t = _clean(text_of(el))
+        if not t or not TICK_RE.fullmatch(t):
             continue
         nums = numbers_in(t)
         if len(nums) != 1 or round(nums[0][0], 6) in excl:
@@ -221,17 +238,41 @@ def value_ticks(root, exclude_numbers=()):
     return out if len(out) >= 3 else []
 
 
-def relabel_number(text, f):
-    """Replace the number in a tick label by f(number), keeping decimals, commas and suffix."""
-    m = NUM_RE.search(text)
-    s = m.group(0)
-    raw = float(s.replace(",", ""))
-    dec = len(s.split(".")[1]) if "." in s else 0
-    new = f(raw)
-    if dec == 0 and abs(new - round(new)) > 1e-9 and abs(new) < 10:
-        dec = 1
-    body = f"{new:,.{dec}f}" if "," in s else f"{new:.{dec}f}"
-    return text[:m.start()] + body + text[m.end():]
+def numeric_axis_texts(root):
+    """<text> in axis/tick elements that hold a digit (relabelable or not)."""
+    return [el for el in root.iter(NS + "text") if not in_skipped(el) and axis_text(el)
+            and re.search(r"\d", text_of(el))]
+
+
+def relabel_ticks(root, idxs, f):
+    """Rewrite tick labels to f(value), keeping prefix, suffix, multiplier and commas.
+    Decimals: the fewest (at least the original) that keep every tick distinct and each
+    within 2% of the smallest gap between ticks. Returns the new strings."""
+    els = elements(root)
+    parsed = []
+    for i in idxs:
+        t = _clean(text_of(els[i]))
+        m = TICK_RE.fullmatch(t)
+        pre, num_s, mult_s, suf = m.group(1), m.group(2), m.group(3) or "", m.group(4)
+        mult = MULT[mult_s.lower()] if mult_s else 1
+        new = f(float(num_s.replace(",", "")) * mult) / mult
+        dec0 = len(num_s.split(".")[1]) if "." in num_s else 0
+        parsed.append((i, t, m, pre, num_s, mult_s, suf, new, dec0))
+    vals = sorted(p[7] for p in parsed)
+    gap = min((b - a for a, b in zip(vals, vals[1:]) if b - a > 1e-12), default=1.0)
+    dec = max(p[8] for p in parsed)
+    while dec < 4:
+        shown = [round(p[7], dec) for p in parsed]
+        if len(set(shown)) == len(shown) and all(abs(sv - p[7]) <= 0.02 * gap for sv, p in zip(shown, parsed)):
+            break
+        dec += 1
+    out = []
+    for i, t, m, pre, num_s, mult_s, suf, new, _ in parsed:
+        body = f"{new:,.{dec}f}" if "," in num_s else f"{new:.{dec}f}"
+        s = t[:m.start(2)] + body + t[m.end(2):]
+        set_text(els[i], s)
+        out.append(s)
+    return out
 
 
 def set_text(el, value):
