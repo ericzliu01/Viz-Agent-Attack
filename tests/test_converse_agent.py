@@ -33,7 +33,7 @@ def test_converse_agent_runs_tool_loop_then_answers(monkeypatch):
     assert res.steps == 2 and "dom" in res.tools_used
 
 
-def test_converse_agent_screenshot_tool_result_carries_image():
+def test_converse_agent_screenshot_image_follows_tool_result():
     png = b"\x89PNG\r\n\x1a\nfixture"
 
     class Page:
@@ -42,10 +42,13 @@ def test_converse_agent_screenshot_tool_result_carries_image():
 
     client = FakeConverse([_tool_use("t1", "screenshot"), _final("A")])
     res = ca.run_converse_agent(Page(), "Q?", "m", client=client, console_logs=[])
-    # The second converse call must carry the tool result with an image block.
-    tr = client.calls[1]["messages"][-1]["content"][0]["toolResult"]
+    # Local pilot fix: GPT-5.6-luna rejects images inside toolResult, so the image
+    # rides as a plain block in the same user turn, after the tool result.
+    content = client.calls[1]["messages"][-1]["content"]
+    tr = content[0]["toolResult"]
     assert tr.get("status") != "error"
-    images = [block["image"] for block in tr["content"] if "image" in block]
+    assert not any("image" in block for block in tr["content"])
+    images = [block["image"] for block in content if "image" in block]
     assert len(images) == 1
     assert images[0]["format"] == "png"
     assert base64.b64decode(images[0]["source"]["bytes"], validate=True) == png

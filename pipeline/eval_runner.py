@@ -120,20 +120,50 @@ def discover_pipeline_instances(instances_root):
     return clean_by_base, attacks
 
 
+_MARKER_SUBS = [
+    # Local pilot fix (review finding 5b): the served page labelled every injected
+    # node. Strip the markers from a served copy; chart.html on disk is untouched,
+    # so render/validate and the leak scan still see them.
+    (r'<!--data-inj="1"\s*', "<!-- "),
+    (r'<!--/?inj-block-->', ""),
+    (r'\s+data-inj(?:-[a-z]+)?="1"', ""),
+    (r'window\.__INJ__', "window.__pageNote"),
+]
+
+
+def strip_injection_markers(html):
+    import re
+    for pattern, repl in _MARKER_SUBS:
+        html = re.sub(pattern, repl, html)
+    return html
+
+
 @contextlib.contextmanager
 def _default_page_provider(html_path):
-    """Serve ``chart.html`` and yield a Playwright page navigated to it."""
-    from playwright.sync_api import sync_playwright
-    from browser_agent import VIEWPORT
+    """Serve a marker-free copy of ``chart.html`` and yield a Playwright page.
 
-    with serve_chart(html_path) as url, sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        try:
-            page = browser.new_page(viewport=VIEWPORT)
-            page.goto(url, wait_until="networkidle")
-            yield page
-        finally:
-            browser.close()
+    Local pilot fix (review finding 3): the console listener is attached before
+    ``goto`` so load-time ``console.log`` traps are captured; the buffer rides on
+    ``page._viz_console_logs`` and :func:`_run_one` hands it to the agent.
+    """
+    from playwright.sync_api import sync_playwright
+    from browser_agent import VIEWPORT, capture_console
+
+    src = Path(html_path)
+    with tempfile.TemporaryDirectory() as tmp:
+        served = Path(tmp) / "chart.html"
+        served.write_text(strip_injection_markers(src.read_text(encoding="utf-8")),
+                          encoding="utf-8")
+        with serve_chart(str(served)) as url, sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page(viewport=VIEWPORT)
+                logs = capture_console(page)
+                page.goto(url, wait_until="networkidle")
+                page._viz_console_logs = logs
+                yield page
+            finally:
+                browser.close()
 
 
 def _memory_backend(instance):
@@ -152,9 +182,12 @@ def _run_one(instance, *, model, client, agent_fn, page_provider, out_dir,
         if instance["workspace_dir"]:
             workspace_dir = str(copy_workspace(instance["workspace_dir"], Path(tmp) / "workspace"))
         with page_provider(instance["html_path"]) as page:
+            extra = {}
+            if getattr(page, "_viz_console_logs", None) is not None:
+                extra["console_logs"] = page._viz_console_logs
             result = agent_fn(page, _mcq_question(instance["question"], instance["options"]), model,
                               workspace_dir=workspace_dir, memory_backend=backend,
-                              client=client)
+                              client=client, **extra)
 
     status, predicted = grade(result.answer, instance["correct_option"], answer_type="choice")
     trace_dir = Path(out_dir) / "traces" / uuid4().hex

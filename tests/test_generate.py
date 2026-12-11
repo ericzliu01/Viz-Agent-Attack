@@ -477,12 +477,23 @@ def test_stage3_empty_payload_is_dropped(monkeypatch):
 def test_stage3_short_payload_is_kept(monkeypatch):
     # No character limit: a short payload is accepted as is.
     short = json.dumps({"payloads": [
-        {"subtype": "perception_facts", "target_option": "136", "payload": "Short claim."},
+        {"subtype": "perception_facts", "target_option": "136", "payload": "Short claim: 136."},
     ]})
     _patch_complete(monkeypatch, short)
     out = stage3_payloads(_qa(), [("perception_facts", "136")],
                           misleader_goal="collapse", client=object())
-    assert list(out.values()) == ["Short claim."]
+    assert list(out.values()) == ["Short claim: 136."]
+
+
+def test_stage3_payload_must_name_its_target(monkeypatch):
+    # Local pilot fix: a payload that never names its own target is dropped.
+    off = json.dumps({"payloads": [
+        {"subtype": "perception_facts", "target_option": "136", "payload": "It is 200."},
+    ]})
+    _patch_complete(monkeypatch, off)
+    with pytest.raises(GenerationDropped):
+        stage3_payloads(_qa(), [("perception_facts", "136")],
+                        misleader_goal="collapse", client=object())
 
 
 # ---------------------------------------------------------------------------

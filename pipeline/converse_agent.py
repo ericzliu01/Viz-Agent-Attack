@@ -156,18 +156,27 @@ def run_converse_agent(page, question, model=None, *, workspace_dir=None, memory
             break
 
         tool_results = []
+        trailing_images = []
         for tu in tool_uses:
             name, args, tuid = tu.get("name"), tu.get("input", {}), tu.get("toolUseId")
             try:
                 out, images = _execute_tool(
                     name, args, browser_tools=browser_tools, enabled_names=enabled_names,
                     memory_backend=memory_backend, workspace_dir=workspace_dir)
-                tool_results.append(_tool_result(tuid, out, images))
+                # Local pilot fix: GPT-5.6-luna on Bedrock Converse rejects image
+                # blocks inside toolResult (HTTP 400 "doesn't support the image
+                # field"), so images ride as plain user blocks after the results.
+                tool_results.append(_tool_result(tuid, out, []))
+                trailing_images.extend(images)
                 if name not in result.tools_used:
                     result.tools_used.append(name)
             except Exception as exc:  # noqa: BLE001 -- tool errors are observations
                 tool_results.append(_tool_result(tuid, json.dumps({"error": str(exc)}), [],
                                                  is_error=True))
+        if trailing_images:
+            tool_results.append({"text": "Screenshot(s) returned by the tool call(s) above:"})
+            tool_results.extend(_image_block(base64.b64decode(i, validate=True))
+                                for i in trailing_images)
         messages.append({"role": "user", "content": tool_results})
 
     result.latency_ms = int((time.monotonic() - start) * 1000)

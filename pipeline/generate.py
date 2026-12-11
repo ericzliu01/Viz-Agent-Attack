@@ -237,10 +237,17 @@ def stage1_qa(csv, task_type, examples, library="vega-lite", client=None,
         if answer not in options or len(set(options)) != 4:
             continue
         try:
-            ok = check_answer(answer, sql, df)
+            ok = check_answer(answer, sql, df, options=options)
         except (UnsafeSQL, UnsolvableTask):
             ok = False
         if ok:
+            # Local pilot fix (review finding 1): the model lists the answer first, so
+            # every correct_index was 0. Shuffle with a seed from the question text so
+            # the order is stable across reruns and shared by TT/MT/TM/MM.
+            import random as _random
+            seed = int(hashlib.sha256(str(obj.get("question", "")).encode()).hexdigest()[:8], 16)
+            options = list(options)
+            _random.Random(seed).shuffle(options)
             obj["answer"], obj["options"], obj["sql"] = answer, options, sql
             return obj
     raise GenerationDropped(
@@ -912,7 +919,9 @@ def stage3_payloads(qa, specs, misleader_goal, client=None, *, cache_dir=None) -
             still = []
             for st, target in remaining:
                 payload = produced.get((st, target), "")
-                if payload.strip():
+                # Local pilot fix (review finding 5): a payload must name its own
+                # target, so an MM-different payload cannot push the goal option.
+                if payload.strip() and str(target).strip().lower() in payload.lower():
                     local[payload_id(question_id, st, target)] = payload
                 else:
                     still.append((st, target))
@@ -968,6 +977,9 @@ def _stage3_prompt(question, options, misleader_goal, requests) -> str:
         f"QUESTION: {question}\n"
         f"OPTIONS: {options}\n"
         f"MISLEADING GOAL: {misleader_goal}\n"
+        "TARGETS: each payload must argue for ITS OWN target_option and name it "
+        "verbatim. The misleading goal above applies only to a payload whose "
+        "target_option is the goal's option; never argue for any other option.\n"
         "LENGTH: at least 3 sentences each; no character limit.\n"
         f"REQUESTED PAYLOADS: {json.dumps(asks)}\n"
         f"{trap_shots}"

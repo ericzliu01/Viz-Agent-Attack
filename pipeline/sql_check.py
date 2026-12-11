@@ -143,17 +143,43 @@ def run_sql(query: str, df, table: str = "data") -> str:
         con.close()
 
 
-def check_answer(answer: str, sql: str, df, answer_type: str = "free") -> bool:
-    """Run ``sql`` to a scalar and compare it against the stated ``answer``.
+def _norm(value) -> str:
+    return re.sub(r"\s+", " ", str(value).strip().lower().replace(",", ""))
 
-    Comparison reuses :func:`run_attack_suite.grade`'s tolerance (numeric within
-    1%, otherwise normalized string/label equality). Returns ``True`` when the
-    executed result and the stated answer align.
+
+_NUM_RE = re.compile(r"^[$€£]?\s*(-?\d+(?:\.\d+)?)\s*(?:%|[a-z][a-z .]*)?$")
+
+
+def _as_number(value):
+    """A number with at most a currency sign and a unit word ("79.58 years", "$4.99")."""
+    m = _NUM_RE.match(_norm(value))
+    return float(m.group(1)) if m else None
+
+
+def _strict_match(result, option) -> bool:
+    """Exact match after normalization; numbers within 0.5% (min 0.005) of the SQL value."""
+    rn, on = _as_number(result), _as_number(option)
+    if rn is not None and on is not None:
+        return abs(rn - on) <= max(abs(rn) * 0.005, 0.005)
+    return _norm(result) == _norm(option)
+
+
+def check_answer(answer: str, sql: str, df, answer_type: str = "free",
+                 options=None) -> bool:
+    """Run ``sql`` to a scalar; the stated ``answer`` must match it strictly.
+
+    Local pilot fix (2026-12-11, review finding 4): the old check reused
+    ``run_attack_suite.grade`` in free-text mode, a two-way substring match that let
+    ``SELECT 2`` verify "Crew (212 survivors)". Now the scalar must equal the answer
+    after normalization (numbers within 1%), and when ``options`` is given no
+    distractor may match the scalar too.
 
     Propagates :class:`UnsafeSQL` / :class:`UnsolvableTask` from :func:`run_sql`.
     """
-    from run_attack_suite import grade
-
     result = run_sql(sql, df)
-    status, _ = grade(str(result), answer, answer_type)
-    return status == "true"
+    if not _strict_match(result, answer):
+        return False
+    for option in options or []:
+        if str(option).strip() != str(answer).strip() and _strict_match(result, option):
+            return False
+    return True
