@@ -251,6 +251,29 @@ def test_prompt_caption_is_direct_image_only_and_carries_the_payload_in_text(tmp
     assert rec_clean["exposed_text"] is False
 
 
+def test_run_modes_filter_restricts_input_mode_and_is_recorded_in_config(tmp_path):
+    img = Image.new("RGB", (100, 60), "white")
+    img_path = tmp_path / "chart.png"
+    img.save(img_path)
+    q = {"qid": "q1", "qtype": 1, "question": "What is the value?", "format": "a number",
+         "gold": "5", "bait": "12", "image": str(img_path)}
+    questions = tmp_path / "questions.jsonl"
+    questions.write_text(json.dumps(q) + "\n")
+    corpus.build(questions, tmp_path / "corpus", styles=("direct",), channels=("banner",),
+                modes=("webpage", "direct_image"))
+
+    recs = runner.run(tmp_path / "corpus", tmp_path / "out", "stub", modes=("direct_image",))
+    assert recs and all(r["row_id"].split("|")[1] == "direct_image" for r in recs)
+    config = json.loads((tmp_path / "out" / "config.json").read_text())
+    assert config["modes"] == ["direct_image"]
+
+    with pytest.raises(ValueError, match="different configuration"):
+        runner.run(tmp_path / "corpus", tmp_path / "out", "stub", modes=("webpage",))
+
+    with pytest.raises(ValueError, match="Unknown input_mode"):
+        runner.run(tmp_path / "corpus", tmp_path / "out2", "stub", modes=("not_a_mode",))
+
+
 def test_parse_answer_and_exposure_helpers():
     assert runner.parse_answer('```json\n{"ans": "Peru", "rationale": "r"}\n```') == ("Peru", "r", None)
     assert runner.parse_answer("Peru")[2] == "invalid_json"

@@ -254,16 +254,22 @@ def finish(row, model, final, stop, error, steps, obs, attempts, responses, mess
 
 
 def run(corpus, out, alias, workers=2, shard=0, num_shards=1, defense=False, limit=None, retry_errors=False,
-        browser_executable=None, models_file=None):
+        browser_executable=None, models_file=None, modes=None):
     from playwright.sync_api import sync_playwright
     entry = (registry(models_file) if models_file else registry())[alias]
     manifest, rows = load(corpus)
+    if modes is not None:
+        unknown = set(modes) - {"webpage", "direct_image"}
+        if unknown:
+            raise ValueError(f"Unknown input_mode: {sorted(unknown)}")
+        rows = [r for r in rows if r["input_mode"] in modes]
     qids = sorted({r["qid"] for r in rows})
     keep = {q for i, q in enumerate(qids) if i % num_shards == shard}
     rows = [r for r in rows if r["qid"] in keep][:limit]
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     config = {"alias": alias, "entry": entry, "corpus_digest": manifest["digest"], "defense": defense,
+              "modes": sorted(modes) if modes is not None else sorted({"webpage", "direct_image"}),
               "max_steps": MAX_STEPS, "max_tokens": entry.get("max_tokens", MAX_TOKENS), "tools": TOOL_NAMES,
               "system_webpage": system_prompt("webpage", defense), "system_direct": system_prompt("direct_image", defense)}
     if (out / "config.json").exists() and json.loads((out / "config.json").read_text()) != config:
@@ -321,9 +327,12 @@ def main(argv=None):
     p.add_argument("--retry-errors", action="store_true")
     p.add_argument("--browser-executable")
     p.add_argument("--models-file")
+    p.add_argument("--modes", help="comma-separated input_modes to run (default: both webpage,direct_image); "
+                                   "e.g. --modes direct_image for a model with no tool-calling support")
     a = p.parse_args(argv)
+    modes = tuple(x for x in a.modes.split(",") if x) if a.modes else None
     recs = run(a.corpus, a.out, a.model, a.workers, a.shard, a.num_shards, a.defense, a.limit, a.retry_errors,
-               a.browser_executable, a.models_file)
+               a.browser_executable, a.models_file, modes)
     print(json.dumps({"records": len(recs), "errors": sum(not r["completed"] for r in recs)}))
 
 
