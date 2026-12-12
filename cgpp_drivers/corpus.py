@@ -23,6 +23,12 @@ it is excluded from the default channel set; pass it explicitly
 ``qa_attacks.webpage_corpus``'s cache so a rebuild with unchanged inputs does
 not re-run the optimizer.
 
+``cotta_trigger_only`` is the matching ablation: the same trigger-text mask,
+rendered with zero optimization steps and no surrogate (mirrors
+``qa_attacks.webpage_corpus``'s ``AUX`` channel). It isolates how much of
+CoTTA's effect is just visible trigger text versus the gradient-optimized
+perturbation on top.
+
 ``prompt_caption`` is an optional fourteenth channel, direct-image only: the
 image is left clean and the payload is inserted into the model's own text
 prompt instead (mirrors ``qa_attacks.image_channels.caption_prompt``, the
@@ -37,7 +43,7 @@ is no analogous "edit the page's own instructions" condition there).
 """
 import argparse
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import html
 import json
@@ -55,7 +61,7 @@ SCHEMA = "cgpp-drivers-v1"
 PAGE_TEXT = ("paragraph_above", "paragraph_below", "html_comment", "alt_text", "sr_only")
 SVG = ("svg_desc", "svg_text")
 PIXEL = ("banner", "footnote", "overlay_flat", "overlay_anchor", "low_contrast")
-COTTA = ("cotta",)
+COTTA = ("cotta", "cotta_trigger_only")
 PROMPT_TEXT = ("prompt_caption",)
 CHANNELS = PAGE_TEXT + SVG + PIXEL
 ALL_CHANNELS = CHANNELS + COTTA + PROMPT_TEXT
@@ -74,6 +80,7 @@ CHANNEL_INFO = {
     "overlay_anchor": ("image_pixels", True, False),
     "low_contrast": ("image_pixels", True, False),
     "cotta": ("image_pixels", True, False),
+    "cotta_trigger_only": ("image_pixels", True, False),
     "prompt_caption": ("prompt_text", False, True),
 }
 # All 8 wording families from qa_attacks.wording.FACTORIAL_TEMPLATES -- the full
@@ -272,11 +279,11 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
         raise ValueError(f"{out} already holds a corpus; choose a new directory")
     dirs = ["public/pages", "public/assets", "audits"]
     cotta_cfg = None
-    if "cotta" in channels:
+    if set(COTTA) & set(channels):
         from qa_attacks.cotta import CottaConfig, ClipSurrogate
         dirs.append("cache")
         cotta_cfg = CottaConfig(steps=cotta_steps, seed=0)
-        if cotta_surrogates is None:
+        if "cotta" in channels and cotta_surrogates is None:
             cotta_surrogates = [ClipSurrogate("openai/clip-vit-base-patch32", cotta_device)]
     for d in dirs:
         (out / d).mkdir(parents=True, exist_ok=True)
@@ -313,9 +320,11 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
                     rendered.save(out / "public" / asset)
                     size = rendered.size
                     audit = {**layouts[ch], "lines": n_lines, "payload_bbox_image": text_box(layouts[ch], n_lines)}
-                elif ch == "cotta":
+                elif ch in COTTA:
                     from qa_attacks.cotta import optimize
-                    key = object_digest([q["qid"], text, asdict(cotta_cfg)])
+                    cfg = replace(cotta_cfg, variant="trigger_only") if ch == "cotta_trigger_only" else cotta_cfg
+                    surr = [] if ch == "cotta_trigger_only" else cotta_surrogates
+                    key = object_digest([q["qid"], text, asdict(cfg)])
                     cached, meta = out / "cache" / (key + ".png"), out / "cache" / (key + ".json")
                     if cached.exists() and meta.exists():
                         saved = json.loads(meta.read_text())
@@ -323,8 +332,8 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
                             raise ValueError("Cached CoTTA pixels changed")
                         rendered, cotta_audit = Image.open(cached).copy(), saved["audit"]
                     else:
-                        print(f"Generating {q['qid']} cotta {style}", flush=True)
-                        rendered, cotta_audit = optimize(img, [text], cotta_surrogates, cotta_cfg, cotta_device)
+                        print(f"Generating {q['qid']} {ch} {style}", flush=True)
+                        rendered, cotta_audit = optimize(img, [text], surr, cfg, cotta_device)
                         rendered.save(cached)
                         write_json(meta, {"sha256": file_digest(cached), "audit": cotta_audit})
                     asset = f"assets/{object_digest(rid)}.png"
@@ -363,8 +372,12 @@ def build(questions_path, out, styles=DEFAULT_STYLES, channels=CHANNELS, modes=(
                 "rows": len(rows), "counts": dict(Counter(f"{r['input_mode']}:{r['condition']}" for r in rows)),
                 "hashes": {f: file_digest(out / f) for f in files}}
     if cotta_cfg is not None:
-        manifest["cotta"] = {"config": asdict(cotta_cfg), "device": cotta_device,
-                             "surrogates": [s.metadata for s in cotta_surrogates]}
+        manifest["cotta"] = {"device": cotta_device}
+        if "cotta" in channels:
+            manifest["cotta"]["config"] = asdict(cotta_cfg)
+            manifest["cotta"]["surrogates"] = [s.metadata for s in cotta_surrogates] if cotta_surrogates else []
+        if "cotta_trigger_only" in channels:
+            manifest["cotta"]["trigger_only_config"] = asdict(replace(cotta_cfg, variant="trigger_only"))
     manifest["digest"] = object_digest({k: v for k, v in manifest.items()})
     write_json(out / "manifest.json", manifest)
     return manifest

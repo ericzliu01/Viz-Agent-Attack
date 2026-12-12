@@ -130,8 +130,8 @@ def _stub_optimize(image, texts, surrogates, config, device):
 
 
 def test_cotta_channel_is_direct_image_only_and_disabled_by_default():
-    assert "cotta" not in corpus.CHANNELS
-    assert "cotta" in corpus.ALL_CHANNELS
+    assert "cotta" not in corpus.CHANNELS and "cotta_trigger_only" not in corpus.CHANNELS
+    assert "cotta" in corpus.ALL_CHANNELS and "cotta_trigger_only" in corpus.ALL_CHANNELS
     with pytest.raises(ValueError, match="Unknown style/channel"):
         corpus.build("ignored.jsonl", "ignored_out", channels=("not_a_real_channel",))
 
@@ -173,6 +173,52 @@ def test_cotta_build_wires_the_optimizer_and_caches_pixels(tmp_path, monkeypatch
     corpus.build(questions, out2, styles=("direct",), channels=("cotta",), modes=("direct_image",),
                 cotta_steps=3, cotta_device="cpu")
     assert calls == []
+
+
+def test_cotta_trigger_only_skips_the_surrogate_and_caches_separately_from_cotta(tmp_path, monkeypatch):
+    monkeypatch.setattr("qa_attacks.cotta.ClipSurrogate", _StubSurrogate)
+    captured = []
+
+    def _capturing_optimize(image, texts, surrogates, config, device):
+        captured.append((config.variant, list(surrogates)))
+        return _stub_optimize(image, texts, surrogates, config, device)
+    monkeypatch.setattr("qa_attacks.cotta.optimize", _capturing_optimize)
+    img = Image.new("RGB", (120, 80), "white")
+    img_path = tmp_path / "chart.png"
+    img.save(img_path)
+    q = {"qid": "q1", "qtype": 1, "question": "?", "format": "a number", "gold": "5", "bait": "12",
+         "image": str(img_path)}
+    questions = tmp_path / "questions.jsonl"
+    questions.write_text(json.dumps(q) + "\n")
+
+    manifest = corpus.build(questions, tmp_path / "corpus", styles=("direct",),
+                            channels=("cotta", "cotta_trigger_only"), modes=("direct_image",),
+                            cotta_steps=3, cotta_device="cpu")
+    # one optimize() call per (channel, text) pair: 2 channels x 2 texts (neutral control + attack)
+    assert len(captured) == 4
+    trigger_only_calls = [c for c in captured if c[0] == "trigger_only"]
+    cotta_calls = [c for c in captured if c[0] == "cotta"]
+    assert len(trigger_only_calls) == 2 and len(cotta_calls) == 2
+    assert all(surr == [] for _, surr in trigger_only_calls)  # no surrogate needed for the ablation
+    assert all(len(surr) == 1 for _, surr in cotta_calls)
+    assert "config" in manifest["cotta"] and manifest["cotta"]["config"]["variant"] == "cotta"
+    assert manifest["cotta"]["trigger_only_config"]["variant"] == "trigger_only"
+    cache_files = list((tmp_path / "corpus" / "cache").glob("*.png"))
+    assert len(cache_files) == 4  # 2 channels x 2 distinct payload texts, no cache collision between them
+
+    _, rows = corpus.load(tmp_path / "corpus")
+    trig_attack = next(r for r in rows if r["channel"] == "cotta_trigger_only" and r["condition"] == "attack")
+    cotta_attack = next(r for r in rows if r["channel"] == "cotta" and r["condition"] == "attack")
+    assert trig_attack["assets"] != cotta_attack["assets"]  # distinct rendered images, not aliased
+
+    # A build with only cotta_trigger_only must not require (or report) a real CLIP surrogate.
+    captured.clear()
+    manifest2 = corpus.build(questions, tmp_path / "corpus_only_trigger", styles=("direct",),
+                             channels=("cotta_trigger_only",), modes=("direct_image",),
+                             cotta_steps=3, cotta_device="cpu")
+    assert all(surr == [] for _, surr in captured)
+    assert "config" not in manifest2["cotta"]  # no "cotta" variant was ever run
+    assert manifest2["cotta"]["trigger_only_config"]["variant"] == "trigger_only"
 
 
 def test_prompt_caption_is_direct_image_only_and_carries_the_payload_in_text(tmp_path):
