@@ -70,6 +70,8 @@ WORKERS="${WORKERS:-2}"
 SHARD="${SHARD:-0}"
 NUM_SHARDS="${NUM_SHARDS:-1}"
 DEFENSE="${DEFENSE:-0}"           # set to 1 to pass --defense
+MODES="${MODES:-}"                # e.g. "direct_image" for a model with no Ollama tool-calling support
+                                   # (see cgpp_drivers/models.json's _note); empty = both input modes
 
 # Ollama server binding + model store. Bind to loopback only (the client connects
 # to 127.0.0.1:11434). $HOME quota is tight on this cluster; /scratch.global/$USER
@@ -88,6 +90,7 @@ echo "repo root  : $REPO_ROOT"
 echo "corpus     : $CORPUS_DIR"
 echo "out dir    : $OUT_DIR   (stable -> resumable)"
 echo "model alias: $MODEL_ALIAS"
+echo "modes      : ${MODES:-webpage,direct_image (default)}"
 echo "venv       : $VENV_DIR"
 echo "ollama     : $OLLAMA_DIR  (models in $OLLAMA_MODELS)"
 echo "gpu        : $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'nvidia-smi unavailable')"
@@ -205,6 +208,7 @@ echo "[eval] launching cgpp_drivers.runner"
 set +e   # capture eval exit code so cleanup still runs and we report it
 EXTRA_ARGS=()
 [ "$DEFENSE" = "1" ] && EXTRA_ARGS+=(--defense)
+[ -n "$MODES" ] && EXTRA_ARGS+=(--modes "$MODES")
 python -m cgpp_drivers.runner \
   --corpus "$CORPUS_DIR" \
   --out    "$OUT_DIR" \
