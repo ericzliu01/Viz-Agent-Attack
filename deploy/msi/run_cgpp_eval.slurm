@@ -39,7 +39,10 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
-#SBATCH --time=08:00:00                         # <<< must stay under the partition's time cap
+#SBATCH --time=1-00:00:00                       # a100-4's confirmed MaxTime (`scontrol show partition a100-4`);
+                                                 # one alias's full 4800-row corpus still needs ~1.75x this at
+                                                 # observed throughput (~31.6s/row) -- resubmit the SAME OUT_DIR
+                                                 # to finish the remainder; cgpp_drivers.runner skips done rows.
 #SBATCH --requeue                               # allow automatic requeue on preemption (resume-safe)
 #SBATCH --output=/users/2/moha2604/Viz-Agent-Attack/deploy/msi/logs/slurm-cgpp-%j.out  # <<< confirm this matches your repo clone path on MSI
 #SBATCH --open-mode=append                      # append on requeue instead of truncating
@@ -67,6 +70,14 @@ CORPUS_DIR="${CORPUS_DIR:-$SLURM_SUBMIT_DIR/runs/cgpp-pilot-24/corpus}"   # <<< 
 OUT_DIR="${OUT_DIR:-$SLURM_SUBMIT_DIR/runs_msi/cgpp-pilot-24-$MODEL_ALIAS}"
 
 WORKERS="${WORKERS:-2}"
+# Ollama defaults to OLLAMA_NUM_PARALLEL=1 (fully serialized inference per model),
+# so raising WORKERS alone does NOT speed up throughput -- requests just queue at
+# the server. NUM_PARALLEL lets the server actually run that many requests
+# concurrently on the GPU; raise WORKERS to match it once you do. Each parallel
+# slot adds its own KV-cache VRAM on top of the model weights, so keep this
+# conservative for large models (32b, llava-34b, gemma4-12b) and more generous
+# for small ones (2b/4b/8b, gemma4-e2b/e4b) given 40GB of headroom on a100-4.
+NUM_PARALLEL="${NUM_PARALLEL:-1}"  # <<< bump this (and WORKERS to match) once you confirm VRAM headroom
 SHARD="${SHARD:-0}"
 NUM_SHARDS="${NUM_SHARDS:-1}"
 DEFENSE="${DEFENSE:-0}"           # set to 1 to pass --defense
@@ -78,6 +89,7 @@ MODES="${MODES:-}"                # e.g. "direct_image" for a model with no Olla
 # is the confirmed-working location for large model blobs (see run_eval.slurm).
 export OLLAMA_HOST="127.0.0.1:11434"
 export OLLAMA_MODELS="${OLLAMA_MODELS:-/scratch.global/$USER/ollama-models}"
+export OLLAMA_NUM_PARALLEL="$NUM_PARALLEL"
 
 # ---------------------------------------------------------------------------
 REPO_ROOT="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
@@ -91,6 +103,7 @@ echo "corpus     : $CORPUS_DIR"
 echo "out dir    : $OUT_DIR   (stable -> resumable)"
 echo "model alias: $MODEL_ALIAS"
 echo "modes      : ${MODES:-webpage,direct_image (default)}"
+echo "workers    : $WORKERS   ollama_num_parallel: $NUM_PARALLEL"
 echo "venv       : $VENV_DIR"
 echo "ollama     : $OLLAMA_DIR  (models in $OLLAMA_MODELS)"
 echo "gpu        : $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'nvidia-smi unavailable')"
