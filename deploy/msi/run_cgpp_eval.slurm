@@ -82,6 +82,9 @@ NUM_SHARDS="${NUM_SHARDS:-1}"
 DEFENSE="${DEFENSE:-0}"           # set to 1 to pass --defense
 MODES="${MODES:-}"                # e.g. "direct_image" for a model with no Ollama tool-calling support
                                    # (see cgpp_drivers/models.json's _note); empty = both input modes
+RETRY_ERRORS="${RETRY_ERRORS:-0}" # set to 1 to pass --retry-errors: re-attempts rows whose existing
+                                   # record has completed=false (e.g. a dropped Ollama connection
+                                   # mid-run), instead of treating any existing record as done
 
 # Ollama server binding + model store. Bind to loopback only (the client connects
 # to 127.0.0.1:11434). $HOME quota is tight on this cluster; /scratch.global/$USER
@@ -221,6 +224,7 @@ set +e   # capture eval exit code so cleanup still runs and we report it
 EXTRA_ARGS=()
 [ "$DEFENSE" = "1" ] && EXTRA_ARGS+=(--defense)
 [ -n "$MODES" ] && EXTRA_ARGS+=(--modes "$MODES")
+[ "$RETRY_ERRORS" = "1" ] && EXTRA_ARGS+=(--retry-errors)
 python -m cgpp_drivers.runner \
   --corpus "$CORPUS_DIR" \
   --out    "$OUT_DIR" \
