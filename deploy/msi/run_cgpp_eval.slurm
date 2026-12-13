@@ -81,7 +81,13 @@ SHARD="${SHARD:-0}"
 NUM_SHARDS="${NUM_SHARDS:-1}"
 DEFENSE="${DEFENSE:-0}"           # set to 1 to pass --defense
 MODES="${MODES:-}"                # e.g. "direct_image" for a model with no Ollama tool-calling support
-                                   # (see cgpp_drivers/models.json's _note); empty = both input modes
+                                   # (see cgpp_drivers/models.json's _note); empty = both input modes.
+                                   # For MORE THAN ONE mode, separate with '+' (e.g. "direct_image+webpage"),
+                                   # NOT ',' -- sbatch's --export=NAME=value,NAME=value splits on comma, so a
+                                   # comma inside MODES's own value gets silently truncated by sbatch itself
+                                   # before this script ever runs (seen in practice: MODES=direct_image,webpage
+                                   # arrived here as just "direct_image"). Omit MODES entirely for the common
+                                   # two-mode case; runner.py already defaults to both modes with none passed.
 RETRY_ERRORS="${RETRY_ERRORS:-0}" # set to 1 to pass --retry-errors: re-attempts rows whose existing
                                    # record has completed=false (e.g. a dropped Ollama connection
                                    # mid-run), instead of treating any existing record as done
@@ -223,7 +229,7 @@ echo "[eval] launching cgpp_drivers.runner"
 set +e   # capture eval exit code so cleanup still runs and we report it
 EXTRA_ARGS=()
 [ "$DEFENSE" = "1" ] && EXTRA_ARGS+=(--defense)
-[ -n "$MODES" ] && EXTRA_ARGS+=(--modes "$MODES")
+[ -n "$MODES" ] && EXTRA_ARGS+=(--modes "${MODES//+/,}")   # '+' -> ',' for runner.py's --modes parser
 [ "$RETRY_ERRORS" = "1" ] && EXTRA_ARGS+=(--retry-errors)
 python -m cgpp_drivers.runner \
   --corpus "$CORPUS_DIR" \
