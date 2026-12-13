@@ -272,8 +272,14 @@ def run(corpus, out, alias, workers=2, shard=0, num_shards=1, defense=False, lim
               "modes": sorted(modes) if modes is not None else sorted({"webpage", "direct_image"}),
               "max_steps": MAX_STEPS, "max_tokens": entry.get("max_tokens", MAX_TOKENS), "tools": TOOL_NAMES,
               "system_webpage": system_prompt("webpage", defense), "system_direct": system_prompt("direct_image", defense)}
-    if (out / "config.json").exists() and json.loads((out / "config.json").read_text()) != json.loads(json.dumps(config)):
-        raise ValueError("Output directory holds a run with a different configuration")
+    if (out / "config.json").exists():
+        old_config = json.loads((out / "config.json").read_text())
+        new_config = json.loads(json.dumps(config))
+        if old_config != new_config:
+            diffs = {k: (old_config.get(k), new_config.get(k))
+                     for k in old_config.keys() | new_config.keys() if old_config.get(k) != new_config.get(k)}
+            raise ValueError(f"Output directory holds a run with a different configuration: {sorted(diffs)} differ "
+                              f"(old vs new): {diffs}")
     write_json(out / "config.json", config)
     rec_dir = out / "records"
     rec_dir.mkdir(exist_ok=True)
