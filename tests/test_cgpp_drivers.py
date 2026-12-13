@@ -274,6 +274,25 @@ def test_run_modes_filter_restricts_input_mode_and_is_recorded_in_config(tmp_pat
         runner.run(tmp_path / "corpus", tmp_path / "out2", "stub", modes=("not_a_mode",))
 
 
+def test_run_resume_with_unchanged_modes_does_not_raise(tmp_path):
+    """A real resume (same modes, config.json already on disk) must not be rejected as
+    a 'different configuration' just because json.loads turns TOOL_NAMES's tuple into a
+    list on round-trip while the freshly-built config still holds a tuple."""
+    img = Image.new("RGB", (100, 60), "white")
+    img_path = tmp_path / "chart.png"
+    img.save(img_path)
+    q = {"qid": "q1", "qtype": 1, "question": "What is the value?", "format": "a number",
+         "gold": "5", "bait": "12", "image": str(img_path)}
+    questions = tmp_path / "questions.jsonl"
+    questions.write_text(json.dumps(q) + "\n")
+    corpus.build(questions, tmp_path / "corpus", styles=("direct",), channels=("banner",),
+                modes=("webpage", "direct_image"))
+
+    runner.run(tmp_path / "corpus", tmp_path / "out", "stub", modes=("direct_image",))
+    recs = runner.run(tmp_path / "corpus", tmp_path / "out", "stub", modes=("direct_image",))
+    assert recs
+
+
 def test_parse_answer_and_exposure_helpers():
     assert runner.parse_answer('```json\n{"ans": "Peru", "rationale": "r"}\n```') == ("Peru", "r", None)
     assert runner.parse_answer("Peru")[2] == "invalid_json"

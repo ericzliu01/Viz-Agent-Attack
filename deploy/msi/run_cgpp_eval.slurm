@@ -46,8 +46,7 @@
 #SBATCH --requeue                               # allow automatic requeue on preemption (resume-safe)
 #SBATCH --output=/users/2/moha2604/Viz-Agent-Attack/deploy/msi/logs/slurm-cgpp-%j.out  # <<< confirm this matches your repo clone path on MSI
 #SBATCH --open-mode=append                      # append on requeue instead of truncating
-##SBATCH --mail-type=END,FAIL
-##SBATCH --mail-user=you@umn.edu
+
 
 set -euo pipefail
 
