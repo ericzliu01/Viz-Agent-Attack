@@ -65,6 +65,36 @@ def parse_answer(text):
     return str(ans).strip(), str(obj.get("rationale", "")).strip(), None
 
 
+def text_tool_calls(text):
+    """Tool calls a model wrote as plain text instead of structured calls, e.g.
+    ``{"name": "dom", "arguments": {}}`` (Qwen3-VL thinking via Ollama often does this,
+    sometimes inside or before ``<tool_call>`` tags). Only names in TOOL_NAMES count, so a
+    final answer object is never read as a call. Returns ``[(name, arguments), ...]``."""
+    t = text or ""
+    dec, calls, i = json.JSONDecoder(), [], 0
+    while True:
+        i = t.find("{", i)
+        if i < 0:
+            return calls
+        try:
+            obj, end = dec.raw_decode(t, i)
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(obj, dict) and obj.get("name") in TOOL_NAMES:
+            args = obj.get("arguments", obj.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            calls.append((obj["name"], args if isinstance(args, dict) else {}))
+        i = end
+
+
+FORCE_FINAL = "You have reached the step limit. Do not call any more tools; answer now from what you have seen. "
+
+
 def launch(pw, executable=None):
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")}
     return pw.chromium.launch(headless=True, env=env,
@@ -158,7 +188,13 @@ def reply_text(resp):
                      if "text" in b).strip()
 
 
-def webpage_trial(browser, corpus, row, model, client, trace_dir, defense=False, max_tokens=MAX_TOKENS):
+def webpage_trial(browser, corpus, row, model, client, trace_dir, defense=False, max_tokens=MAX_TOKENS,
+                  harness=None):
+    """``harness`` (from the model entry, recorded in config.json): ``text_tool_calls`` runs
+    tool calls written as text (counted in the record); ``force_final`` asks once for an
+    answer when the step limit is reached (stop reason ``forced_final`` if it answers)."""
+    harness = harness or {}
+    n_text_calls, forced = 0, False
     tools = {"tools": _to_converse_tools([{"name": t["function"]["name"], "description": t["function"]["description"],
                                            "input_schema": t["function"]["parameters"]} for t in filter_tools(TOOL_NAMES)])}
     system = system_prompt("webpage", defense)
@@ -180,6 +216,14 @@ def webpage_trial(browser, corpus, row, model, client, trace_dir, defense=False,
                 content = resp.get("output", {}).get("message", {}).get("content", [])
                 messages.append({"role": "assistant", "content": content})
                 calls = [b["toolUse"] for b in content if "toolUse" in b]
+                if not calls and harness.get("text_tool_calls"):
+                    parsed = text_tool_calls(reply_text(resp))
+                    if parsed:
+                        n_text_calls += len(parsed)
+                        calls = [{"toolUseId": f"text_{steps}_{j}", "name": n, "input": a}
+                                 for j, (n, a) in enumerate(parsed)]
+                        messages[-1] = {"role": "assistant", "content": [{"toolUse": c} for c in calls]}
+                        resp = {**resp, "stopReason": "tool_use"}
                 if resp.get("stopReason") != "tool_use" or not calls:
                     final, stop = reply_text(resp), resp.get("stopReason", "end_turn")
                     break
@@ -210,10 +254,21 @@ def webpage_trial(browser, corpus, row, model, client, trace_dir, defense=False,
                 messages.append({"role": "user", "content": results})
                 if images:
                     messages.append({"role": "user", "content": images})
+            if stop == "max_steps" and harness.get("force_final"):
+                forced = True
+                messages.append({"role": "user", "content": [{"text": FORCE_FINAL + JSON_INSTRUCTION}]})
+                resp = request(client, model, system, messages, tools, attempts, max_tokens)
+                responses.append(resp)
+                content = resp.get("output", {}).get("message", {}).get("content", [])
+                messages.append({"role": "assistant", "content": content})
+                if reply_text(resp) and not any("toolUse" in b for b in content):
+                    final, stop = reply_text(resp), "forced_final"
     except Exception as exc:
         error, stop = f"{type(exc).__name__}: {exc}"[:500], "error"
-    return finish(row, model, final, stop, error, steps, obs, attempts, responses, messages, trace_dir, started,
-                  exposed_text, exposed_visual)
+    rec = finish(row, model, final, stop, error, steps, obs, attempts, responses, messages, trace_dir, started,
+                 exposed_text, exposed_visual)
+    rec.update(text_tool_calls=n_text_calls, forced_final=forced)
+    return rec
 
 
 def direct_trial(corpus, row, model, client, trace_dir, defense=False, max_tokens=MAX_TOKENS):
@@ -267,6 +322,7 @@ def run(corpus, out, alias, workers=2, shard=0, num_shards=1, defense=False, lim
     if (out / "config.json").exists() and json.loads((out / "config.json").read_text()) != config:
         raise ValueError("Output directory holds a run with a different configuration")
     write_json(out / "config.json", config)
+    harness = {k: bool(entry.get(k)) for k in ("text_tool_calls", "force_final")}
     rec_dir = out / "records"
     rec_dir.mkdir(exist_ok=True)
     done = {}
@@ -286,7 +342,7 @@ def run(corpus, out, alias, workers=2, shard=0, num_shards=1, defense=False, lim
                 browser = launch(pw, browser_executable)
                 try:
                     rec = webpage_trial(browser, corpus, row, entry["model"], client, trace, defense,
-                                        config["max_tokens"])
+                                        config["max_tokens"], harness)
                 finally:
                     browser.close()
         rec.update(alias=alias, corpus_digest=manifest["digest"], defense=defense,

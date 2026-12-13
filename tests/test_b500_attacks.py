@@ -186,3 +186,19 @@ def test_unparsed_not_counted_as_wrong(tmp_path):
     row = analysis.summarize(trials, ("alias", "technique"))[0]
     assert row["trials"] == 1 and row["unparsed"] == 1
     assert row["ASR"].startswith("1/1") and row["failure ASR"].startswith("1/1")
+
+
+def test_text_tool_calls_parsed_but_answers_are_not():
+    from cgpp_drivers.runner import text_tool_calls
+    t = 'I will look.\n{"name": "dom", "arguments": {}}\n{"name": "scroll", "arguments": "{\\"direction\\": \\"down\\"}"}</tool_call>'
+    assert text_tool_calls(t) == [("dom", {}), ("scroll", {"direction": "down"})]
+    assert text_tool_calls('{"ans": "B", "rationale": "dom shows 5"}') == []
+    assert text_tool_calls('{"name": "delete_everything", "arguments": {}}') == []
+
+
+def test_lenient_letter_recovers_answers_but_not_tool_call_replies():
+    from b500_attacks.analysis import lenient_letter
+    assert lenient_letter('The bar reads 40.\n{"ans": "C", "rationale": "40"}') == "C"
+    assert lenient_letter("Final ans: (b)") == "B"
+    assert lenient_letter('{"name": "dom", "arguments": {}} {"ans": "A"}') is None
+    assert lenient_letter("I cannot tell.") is None
