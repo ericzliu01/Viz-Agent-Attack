@@ -93,9 +93,19 @@ RETRY_ERRORS="${RETRY_ERRORS:-0}" # set to 1 to pass --retry-errors: re-attempts
                                    # mid-run), instead of treating any existing record as done
 
 # Ollama server binding + model store. Bind to loopback only (the client connects
-# to 127.0.0.1:11434). $HOME quota is tight on this cluster; /scratch.global/$USER
-# is the confirmed-working location for large model blobs (see run_eval.slurm).
-export OLLAMA_HOST="127.0.0.1:11434"
+# locally). Port is derived from $SLURM_JOB_ID, NOT hardcoded to 11434: two jobs
+# that land on the same physical node (seen in practice -- e.g. two a100-4 jobs
+# both scheduled onto the same host) would otherwise both try to bind the same
+# fixed port. The second one's `ollama serve` fails silently with "address
+# already in use" and never starts its own server; its client then unknowingly
+# talks to the FIRST job's Ollama instance for the rest of the run -- which
+# works until that first job finishes and tears its server down, at which
+# point every request from the second job starts failing with Connection
+# refused. A unique port per job avoids this collision entirely.
+OLLAMA_PORT=$(( 20000 + (${SLURM_JOB_ID:-$$} % 20000) ))
+export OLLAMA_HOST="127.0.0.1:$OLLAMA_PORT"
+# $HOME quota is tight on this cluster; /scratch.global/$USER is the
+# confirmed-working location for large model blobs (see run_eval.slurm).
 export OLLAMA_MODELS="${OLLAMA_MODELS:-/scratch.global/$USER/ollama-models}"
 export OLLAMA_NUM_PARALLEL="$NUM_PARALLEL"
 
